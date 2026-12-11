@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Defilade">
+  <rect width="32" height="32" rx="8" fill="#1d2b3a"/>
+  <path d="M16 5.6 8.7 8.5v6.2c0 4.5 3 8.4 7.3 10.1 4.3-1.7 7.3-5.6 7.3-10.1V8.5L16 5.6Z" fill="none" stroke="#f0c25a" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M12.4 15.2l2.6 2.8 4.9-5.4" fill="none" stroke="#f0c25a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

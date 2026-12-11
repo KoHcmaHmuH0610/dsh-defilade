@@ -1,0 +1,166 @@
+# dsh-defilade
+
+Defilade 的 DSH 插件：**左侧栏入口** + **对话框上方开关**，并且只有开关打开的会话才获得知识库能力。
+
+## 它做什么
+
+| 部分 | 位置 | 作用 |
+|---|---|---|
+| 开关 | 对话框（输入框）上方整行 | 为**当前会话**开启/关闭 Defilade；状态写进用户级激活表，其他对话不受影响 |
+| 左侧栏入口 | 左侧栏图标列 | 打开「Defilade」面板：知识库、体检、历史经验草稿、工作流槽位、已激活会话 |
+| 自动整合 | 开启开关的瞬间 + 系统提示 | 开启时自动把**本对话历史里 Defilade 相关片段**抽成草稿；同时给该会话注入一段「已开启」的系统提示（含知识库路径、草稿区、工具用法） |
+| agent 工具 `defilade` | 仅激活的会话 | `status / list / read / search / digest / audit / fix / slots / capture` |
+| 知识库体检 + 修复 | 面板按钮、工具 `audit` / `fix` | 检出缺版本行、缺更新日期、编号冲突、引用失效、README 未登记；修复前先备份，只补元数据、不动正文 |
+
+## 三条流程
+
+### 1. 自动整合历史经验
+
+- 开关打开 → 后端读该会话的活日志（`sessions.get(id).deriveMessages()`），按 Defilade 关键词过滤（`.gd` / `.pck` / Godot / DemoFront / MapGen / 注入 / 反编译 / 汉化 / 联机 / 社区包 …），去重、去工具噪音。
+- 产出 `D:\deep\defilade-inbox\digests\<日期>-<会话短 id>.md`，带来源会话与命中统计。
+- 同时该会话的系统提示多出一段「Defilade 会话已开启」，agent 会主动用 `capture` / `digest` 继续积累。
+- 草稿区只写草稿，**不改 01–11 册**；并入项目线（12+ 编号）需要你点头。
+
+### 2. 工作流槽位（可视化填充）
+
+面板 → 工作流槽位：
+
+- **导入目录**：填一个含 `workflow.json` 的绝对路径 → 整个目录复制进槽位目录；
+- **新建槽位**：填 `id` / `标题` / `入口` → 生成目录 + `workflow.json`；
+- **退役**：移进 `.trash/<时间戳>-<id>`，不硬删。
+
+槽位目录默认为 `<cwd>/defilade-workflows`（本机 `D:\deep\defilade-workflows`），`still/` 已预置占位说明。
+
+```json
+{ "id": "still", "title": "STILL 工作流", "entry": "index.js", "match": "ingest" }
+```
+
+### 3. 检测与更新（体检 → 方案 → 二次确认 → 自动修复）
+
+面板 → 知识库体检：
+
+1. **检测知识库**（只读，覆盖全库）：结构问题（缺版本行 / 缺更新日期 / 编号冲突 / 过短 / 引用失效 / 未登记）+ **进度问题**（对照全库最新 `> 更新`，落后 ≥14 天的册子单独标出）+ **陈旧问题**（文件名或首屏自称"被取代 / 已停用 / 作废"）+ **索引漂移**（README 指向不存在的文件、缺受管区块）。
+2. **生成修复方案**：把检测结果翻译成可执行项，弹二级窗口：
+   - `add-version` / `add-updated`：版本号、日期可改（默认勾选）
+   - `rename`：编号冲突 → 副册改 `NN-附-…`；编号不连续 → 提供 01..N 重排（默认不勾选）
+   - `archive`：自称被取代的册子移入 `_archive/`（默认不勾选）
+   - `rebuild-index`：重建 README 里的受管索引区块（默认勾选）
+   - `manual`：需要人判断的项（无编号、引用失效），只提示
+3. **执行选中项**：逐项勾选、逐项改值后落盘。改前备份到 `<知识库>/.defilade-backups/<时间戳>/`；重命名两阶段执行（先暂存再落名，避免 01↔02 互相覆盖），并同步替换其它册子与 README 里的旧文件名引用；索引最后重建，因此总反映最终文件名。
+
+索引区块由程序维护，幂等重建，不覆盖 README 正文：
+
+```markdown
+<!-- defilade:index:start -->
+| 编号 | 文件 | 标题 | 版本 | 更新 | 行数 |
+...
+<!-- defilade:index:end -->
+```
+
+工具侧同样先方案后执行：`defilade action=fix` 只返回方案，带 `confirm=true` 才执行（不带 `kinds` 时只做默认勾选项，归档与重排必须显式指定）。
+
+### 4. 一键整合并更新册子（含旧版/新版分界）
+
+「历史经验整合」卡的主按钮 **整合并更新册子**（`defilade action=sync`）一次做完三件事：
+
+1. 把当前会话的历史抽成草稿；
+2. 并入唯一的会话经验册（只追加新条目，升中位版本）；
+3. 扫一遍整册并标注过时条目。
+
+**旧版 / 新版**：第一次同步会在册子里写一条分界标记
+
+```markdown
+<!-- defilade:experience:cutoff 2026-12-11T05:07:58.061Z -->
+## 新版 · 自 2026-12-11 05:07 起
+```
+
+标记以上是旧版——只留档，**不再参与检索、去重与标注**；标记以下是当前版本，之后所有追加都落在新版区。这样"插件与知识库更新前积累的经验"整体停用，更新后重新开始积累。
+
+「整理过期条目」（`action=prune`）只扫新版区，命中行加行尾 `⚠ 已失效 · 不再启用：…` 或 `⚠ 已过时 · 不再启用：…`，幂等、改前备份。
+
+
+历史经验整合卡里点「生成册子」：
+
+- 库里**已有**会话经验册（文件名含「会话经验」）→ **并入**：只追加册内没有的条目，加一节 `## 追加 · <日期> · 会话 <id8>`，版本升中位（`2.0.0 → 2.1.0`），`> 更新` 改今天；重复条目计入 skipped
+- 库里**没有** → 新建 `NN-会话经验.md`，标题 `# 会话经验（第 N 册）`，版本 1.0.0
+- 两种情况都会把原草稿归档到 `digests/.promoted/`，并重建 README 索引
+- 合并前把旧册复制到 `.defilade-backups/undo-<时间戳>/`；「撤销生成」带 `backupFile` 时**还原**到合并前，新建模式下则是移走该册
+
+结果里会写明 `新增 N 条 / 跳过重复 M 条 / 标注待核对 K 条 / 版本 → X.Y.0`，同一批草稿重复点不会产生重复内容。
+
+### 5. 过时内容的检索与标注
+
+写入前和整理时都会拿草稿逐条比对当前知识库，三类会被拦下并标注（不静默丢弃）：
+
+| 判据 | 说明 |
+|---|---|
+| 引用失效 | 条目里 `NN-xxx.md` 指向的文件已不存在（归档或改名） |
+| 结论被修正 | 命中库内已知修正清单：`source_code` 反推、必须 patch 字节码、`resource_path` 恒空、`map_gen.gd` 路径、`override.cfg` 注入 autoload、靠反射猜签名 |
+| 版本落后 | 条目提到的 `vX.Y.Z` 低于手册里的目标游戏版本 |
+
+- 写入时：新条目进 `## 追加`，可疑条目进 `## 待核对 · <日期>`，每条带 `⚠ 原因`
+- 整理存量：面板「整理过期条目」（`defilade action=prune`）扫描整册，给命中行加行尾 `⚠ 原因`，幂等（已标注的跳过），改前备份
+- 两条路径的标注都不会删原文，确认后人工删或改
+
+`fix` 方案里的「需人工确认」项已升级为**可执行的自动修复项**，勾选并二次确认后由插件自动处理（改前备份）：
+
+| 原问题 | 自动修复 |
+|---|---|
+| `broken-reference` | 在引用所在行尾加 HTML 注释 `<!-- 引用已失效：X.md -->`，正文与链接不动，体检不再重复报 |
+| `index-ghost` | 删除 README 里指向死链的整行 |
+| `unnumbered` | 重命名为 `NN-<原名>`（编号 = 当前最大 + 1） |
+| `thin` | 移入 `_archive/` |
+
+每条仍附 1)2)3) 的处理步骤，想自己动手就按步骤来。
+
+
+
+
+
+## 安装
+
+```bash
+dsh plugin --profile desktop add <本目录>
+```
+
+## 配置
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `DEFILADE_KB` | 依次尝试 `<cwd>/defilade-kb`、`<cwd>/defilade-mod-kb`、`<默认工作区>/…`、`~/…` | 知识库目录 |
+| `DEFILADE_CONFIG` | `~/.dsh/defilade-plugin/config.json` | 用户级配置：`knowledgeBase` / `workflows` / `inbox` |
+| `DEFILADE_INBOX` | `<知识库同级>/defilade-inbox` | 草稿区（`digests/`、`capture-*.md`） |
+| `DEFILADE_WORKFLOWS` | `<cwd>/defilade-workflows` | 工作流槽位根目录 |
+| `DEFILADE_STATE` | `~/.dsh/defilade-plugin/state.json` | 激活表，无 BOM UTF-8；文件时间戳变化自动重读 |
+
+本机 `~/.dsh/defilade-plugin/config.json`：
+
+```json
+{ "knowledgeBase": "D:\\deep\\defilade-mod-kb", "workflows": "D:\\deep\\defilade-workflows" }
+```
+
+## 接口（Client ↔ Host，同源 cookie 鉴权）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/defilade/api/state?session=<id>` | 快照：激活表、知识库、册子、槽位、草稿列表 |
+| POST | `/defilade/api/toggle` | `{session, enabled}`；开启时顺带生成草稿 |
+| POST | `/defilade/api/digest` | `{session}` 重新整合该会话历史 |
+| GET | `/defilade/api/audit` | 体检报告（结构 + 进度 + 陈旧 + 索引漂移） |
+| GET | `/defilade/api/plan` | 修复方案（只读，不写盘） |
+| POST | `/defilade/api/plan/apply` | `{items:[…]}` 备份后执行选中的方案项 |
+| POST | `/defilade/api/digest/promote` | `{file?}` 草稿转正为编号册子 |
+| POST | `/defilade/api/digest/promote/undo` | `{file}` 撤销生成 |
+| GET | `/defilade/api/workflows` | 槽位列表 |
+| POST | `/defilade/api/workflows/import` | `{path}` 导入目录 |
+| POST | `/defilade/api/workflows/create` | `{id,title,entry}` 新建槽位 |
+| POST | `/defilade/api/workflows/remove` | `{id}` 退役到 `.trash/` |
+
+所有路由先过 `connection.requestRejection()`，未授权直接 403。
+
+## 已知边界
+
+- 开关只改「这一会话」的激活，不改 profile 清单、不写 BOM。
+- 插件本体不含任何册子内容（知识库与插件分离）。
+- 历史整合依赖会话处于运行中（活日志）；已关闭的会话读不到消息，会返回 `session-not-live`。
+- 卸载后删掉 `~/.dsh/defilade-plugin/` 即可，其余不留痕迹。

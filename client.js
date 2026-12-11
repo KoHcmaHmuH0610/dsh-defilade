@@ -1,0 +1,1013 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-defilade',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+
+    const NS = 'defilade'
+    const PANEL = 'defilade'
+    const API = '/defilade/api'
+
+    const DICTIONARIES = {
+      en: {
+        title: 'Defilade',
+        subtitle: 'Session-scoped Defilade console: switch it on for one conversation, then the agent reads this knowledge base here.',
+        knowledgeBase: 'Knowledge base',
+        path: 'Path',
+        found: 'Found',
+        missing: 'Missing',
+        books: 'Books',
+        missingVersion: 'Books without a version line',
+        none: 'None',
+        workflows: 'Workflow slots',
+        workflowsEmpty: 'No workflow.json found under the slot directory.',
+        sessions: 'Activated sessions',
+        sessionsEmpty: 'No session is switched on. Use the switch above the composer.',
+        since: 'since',
+        turnOff: 'Turn off',
+        refresh: 'Refresh',
+        loading: 'Loading…',
+        failed: 'Defilade API unavailable: ',
+        enabled: 'On',
+        disabled: 'Off',
+        dockOn: 'The agent can read the Defilade knowledge base in this session.',
+        dockOff: 'Inactive for this session — other sessions are untouched.',
+        dockHint: 'Switch Defilade on or off for this conversation only',
+        openPanel: 'Panel',
+        setPath: 'Set DEFILADE_KB or ~/.dsh/defilade-plugin/config.json',
+        booksCount: 'books',
+        audit: 'Health check',
+        auditRun: 'Check knowledge base',
+        auditClean: 'No problems found.',
+        auditWarn: 'warnings',
+        auditInfo: 'notes',
+        planRun: 'Build fix plan',
+        planTitle: 'Fix plan — nothing is written yet',
+        planApply: 'Apply selected',
+        planCancel: 'Cancel',
+        planEmpty: 'Nothing to repair. Manual notes are listed below for your decision.',
+        planNote: 'Every row can be edited: the version, the date, or the target file name. Applying copies the affected files to .defilade-backups first.',
+        planManual: 'manual',
+        planSelected: 'selected',
+        planApplyDone: 'Applied',
+        fixDone: 'Changed files',
+        backup: 'Backup',
+        digest: 'Experience digest',
+        digestHint: 'Pulls this conversation’s Defilade-related experience into a draft. Drafts only — the numbered books stay untouched.',
+        digestRun: 'Integrate this session',
+        digestRunAll: 'Integrate',
+        digestEmpty: 'No draft yet — switching Defilade on writes one automatically.',
+        digestLatest: 'Latest draft',
+        promote: 'Make a book',
+        sync: 'Integrate and update book',
+        prune: 'Prune stale lines',
+        promoteUndo: 'Undo',
+        promoteDone: 'New book',
+        latestProgress: 'Latest progress',
+        autoTag: 'auto',
+        archiveTag: 'archive',
+        slots: 'Workflow slots',
+        slotRoot: 'Slot directory',
+        slotImport: 'Import folder',
+        slotPath: 'Absolute folder path that contains workflow.json',
+        slotCreate: 'Create slot',
+        slotRemove: 'Retire',
+        slotId: 'id',
+        slotTitle: 'title',
+        slotEntry: 'entry',
+        slotEmpty: 'No slot yet. Import a folder or create one below.',
+        slotBad: 'manifest error',
+        slotsFiles: 'files',
+        apply: 'Apply',
+      },
+      'zh-CN': {
+        title: 'Defilade',
+        subtitle: '会话级 Defilade 控制台：只对打开的这个对话生效，开启后 agent 才能读这里的 mod 知识库。',
+        knowledgeBase: '知识库',
+        path: '路径',
+        found: '已找到',
+        missing: '未找到',
+        books: '册子',
+        missingVersion: '缺版本行的册子',
+        none: '无',
+        workflows: '工作流槽位',
+        workflowsEmpty: '槽位目录下没有 workflow.json。',
+        sessions: '已激活会话',
+        sessionsEmpty: '当前没有开启的会话。用对话框上方的开关开启。',
+        since: '开启于',
+        turnOff: '关闭',
+        refresh: '刷新',
+        loading: '加载中…',
+        failed: '读取 Defilade 接口失败：',
+        enabled: '已开启',
+        disabled: '未开启',
+        dockOn: '本会话已开启：agent 可读取 Defilade 知识库。',
+        dockOff: '本会话未开启，其他对话不受影响。',
+        dockHint: '仅为当前对话开启或关闭 Defilade',
+        openPanel: '面板',
+        setPath: '设置 DEFILADE_KB 或 ~/.dsh/defilade-plugin/config.json',
+        booksCount: '册',
+        audit: '知识库体检',
+        auditRun: '检测知识库',
+        auditClean: '没有发现问题。',
+        auditWarn: '项警告',
+        auditInfo: '项提示',
+        planRun: '生成修复方案',
+        planTitle: '修复方案 —— 还没有写入任何文件',
+        planApply: '执行选中项',
+        planCancel: '取消',
+        planEmpty: '没有可自动执行的项；下面是需要你决定的提示。',
+        planNote: '每一行都能改：版本号、日期、或目标文件名。执行前会把受影响的文件备份到 .defilade-backups。',
+        planManual: '人工',
+        planSelected: '已选',
+        planApplyDone: '已执行',
+        fixDone: '改动文件',
+        backup: '备份',
+        digest: '历史经验整合',
+        digestHint: '把本对话里 Defilade 相关的经验抽成草稿；只写草稿区，编号册子不动。',
+        digestRun: '整合本会话历史',
+        digestRunAll: '整合',
+        digestEmpty: '还没有草稿。开启 Defilade 时会自动生成一份。',
+        digestLatest: '最新草稿',
+        promote: '生成册子',
+        sync: '整合并更新册子',
+        prune: '整理过期条目',
+        promoteUndo: '撤销生成',
+        promoteDone: '新册子',
+        latestProgress: '最新进度',
+        autoTag: '自动',
+        archiveTag: '归档',
+        slots: '工作流槽位',
+        slotRoot: '槽位目录',
+        slotImport: '导入目录',
+        slotPath: '含 workflow.json 的绝对路径',
+        slotCreate: '新建槽位',
+        slotRemove: '退役',
+        slotId: 'id',
+        slotTitle: '标题',
+        slotEntry: '入口',
+        slotEmpty: '还没有槽位。导入一个目录，或在下面新建。',
+        slotBad: 'manifest 解析失败',
+        slotsFiles: '文件',
+        apply: '执行',
+      },
+    }
+
+    const CSS = [
+      '.dfl-dock{align-items:center;display:flex;flex-wrap:wrap;gap:10px;padding:2px 4px 6px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}',
+      '.dfl-switch{align-items:center;appearance:none;background:transparent;border:1px solid transparent;border-radius:999px;color:inherit;cursor:pointer;display:inline-flex;gap:8px;font:inherit;padding:2px 6px}',
+      '.dfl-switch:hover{background:var(--dsw-alias-bg-layer-2)}',
+      '.dfl-switch:disabled{cursor:progress;opacity:.65}',
+      '.dfl-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}',
+      '.dfl-track{background:var(--dsw-alias-border-l2);border-radius:999px;display:inline-flex;flex:0 0 auto;height:18px;padding:2px;transition:background .15s ease;width:32px}',
+      '.dfl-knob{background:var(--dsw-alias-bg-base);border-radius:50%;box-shadow:0 1px 2px rgba(0,0,0,.28);display:block;height:14px;transition:transform .15s ease;width:14px}',
+      '.dfl-switch.is-on .dfl-track{background:var(--dsw-alias-brand-primary)}',
+      '.dfl-switch.is-on .dfl-knob{transform:translateX(14px)}',
+      '.dfl-switch-label{color:var(--dsw-alias-label-primary);font-weight:500}',
+      '.dfl-dock-note{color:var(--dsw-alias-label-secondary)}',
+      '.dfl-dock-note.is-on{color:var(--dsw-alias-state-success-primary)}',
+      '.dfl-ghost{appearance:none;background:transparent;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;color:var(--dsw-alias-label-secondary);cursor:pointer;font:inherit;padding:1px 8px}',
+      '.dfl-ghost:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}',
+      '.dfl-btn{appearance:none;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:6px;color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;padding:2px 10px}',
+      '.dfl-btn:hover{border-color:var(--dsw-alias-border-l2)}',
+      '.dfl-btn:disabled{cursor:progress;opacity:.6}',
+      '.dfl-btn.is-primary{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:#fff}',
+      '.dfl-input{background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:6px;color:var(--dsw-alias-label-primary);font:inherit;min-width:120px;padding:3px 8px}',
+      '.dfl-input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
+      '.dfl-error{color:var(--dsw-alias-state-error-primary)}',
+      '.dfl-page{box-sizing:border-box;height:100%;overflow:auto;padding:26px 32px 40px;position:relative;color:var(--dsw-alias-label-primary)}',
+      '.dfl-inner{display:flex;flex-direction:column;gap:16px;margin:0 auto;max-width:920px}',
+      '.dfl-head{align-items:center;display:flex;gap:12px}',
+      '.dfl-head-main{display:flex;flex-direction:column;gap:2px;min-width:0}',
+      '.dfl-head h1{font-size:20px;font-weight:600;line-height:28px;margin:0}',
+      '.dfl-sub{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;margin:0}',
+      '.dfl-head-actions{align-items:center;display:flex;gap:8px;margin-left:auto}',
+      '.dfl-card{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:10px;display:flex;flex-direction:column;gap:8px;padding:14px 16px}',
+      '.dfl-card-head{align-items:center;display:flex;gap:10px}',
+      '.dfl-card h2{font-size:13px;font-weight:600;line-height:20px;margin:0}',
+      '.dfl-card-head-actions{align-items:center;display:flex;gap:8px;margin-left:auto}',
+      '.dfl-kv{color:var(--dsw-alias-label-secondary);display:flex;flex-wrap:wrap;font-size:12px;gap:6px 14px;line-height:18px}',
+      '.dfl-kv b{color:var(--dsw-alias-label-primary);font-weight:500}',
+      '.dfl-row{align-items:center;border-top:1px solid var(--dsw-alias-border-l1);display:flex;font-size:12px;gap:10px;line-height:18px;padding:7px 0}',
+      '.dfl-row:first-of-type{border-top:0}',
+      '.dfl-num{color:var(--dsw-alias-label-secondary);flex:0 0 auto;font-variant-numeric:tabular-nums;min-width:24px;text-align:right}',
+      '.dfl-name{color:var(--dsw-alias-label-primary);flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.dfl-pill{border:1px solid var(--dsw-alias-border-l1);border-radius:999px;color:var(--dsw-alias-label-secondary);flex:0 0 auto;padding:0 8px;white-space:nowrap}',
+      '.dfl-pill.is-warn{border-color:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-state-warn-primary)}',
+      '.dfl-pill.is-on{border-color:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}',
+      '.dfl-muted{color:var(--dsw-alias-label-secondary)}',
+      '.dfl-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}',
+      '.dfl-empty{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;margin:0}',
+      '.dfl-hint{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;margin:0}',
+      '.dfl-form{align-items:center;display:flex;flex-wrap:wrap;gap:8px}',
+      '.dfl-issue{align-items:flex-start;border-top:1px solid var(--dsw-alias-border-l1);display:flex;font-size:12px;gap:8px;line-height:18px;padding:5px 0}',
+      '.dfl-issue:first-of-type{border-top:0}',
+      '.dfl-issue.is-warn{color:var(--dsw-alias-state-warn-primary)}',
+      '.dfl-modal{position:absolute;inset:0;z-index:30;display:flex;align-items:flex-start;justify-content:center;padding:36px 16px;background:rgba(10,14,20,.5);min-height:100%}',
+      '.dfl-modal-card{background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:0 14px 44px rgba(0,0,0,.38);display:flex;flex-direction:column;gap:10px;max-height:100%;overflow:auto;padding:16px 18px;width:min(780px,100%)}',
+      '.dfl-modal-head{align-items:center;display:flex;gap:10px}',
+      '.dfl-modal-head h3{font-size:14px;font-weight:600;line-height:20px;margin:0}',
+      '.dfl-modal-head .dfl-pill{margin-left:auto}',
+      '.dfl-check{accent-color:var(--dsw-alias-brand-primary);height:14px;margin:2px 0 0;width:14px}',
+      '.dfl-plan-row{align-items:flex-start;border-top:1px solid var(--dsw-alias-border-l1);display:flex;font-size:12px;gap:8px;line-height:18px;padding:8px 0}',
+      '.dfl-plan-row:first-of-type{border-top:0}',
+      '.dfl-plan-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}',
+      '.dfl-plan-file{color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.dfl-plan-detail{color:var(--dsw-alias-label-secondary)}',
+      '.dfl-plan-steps{color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px;margin:3px 0 0 16px;padding:0}',
+      '.dfl-plan-value{flex:0 0 auto;width:230px}',
+      '.dfl-modal-foot{align-items:center;display:flex;gap:8px;justify-content:flex-end;padding-top:6px}',
+      '.dfl-modal-foot .dfl-hint{margin-right:auto}',
+    ].join('\n')
+
+    /* ---------------------------------------------------------------- store */
+
+    const store = {
+      data: null,
+      error: null,
+      busy: false,
+      loading: false,
+      lastSession: null,
+      listeners: new Set(),
+      subscribe(fn) {
+        this.listeners.add(fn)
+        return () => {
+          this.listeners.delete(fn)
+        }
+      },
+      emit() {
+        for (const fn of Array.from(this.listeners)) {
+          try {
+            fn()
+          } catch (ignored) {
+            /* a broken subscriber must not break the others */
+          }
+        }
+      },
+      async load(sessionId) {
+        this.loading = true
+        this.emit()
+        try {
+          const query = sessionId ? '?session=' + encodeURIComponent(sessionId) : ''
+          const response = await fetch(API + '/state' + query, {
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+          })
+          if (!response.ok) throw new Error('HTTP ' + response.status)
+          this.data = await response.json()
+          this.error = null
+        } catch (error) {
+          this.error = String((error && error.message) || error)
+        } finally {
+          this.loading = false
+          this.emit()
+        }
+      },
+      async toggle(sessionId, enabled) {
+        if (this.busy || !sessionId) return
+        this.busy = true
+        this.emit()
+        try {
+          const response = await fetch(API + '/toggle', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ session: sessionId, enabled: Boolean(enabled) }),
+          })
+          if (!response.ok) throw new Error('HTTP ' + response.status)
+          this.data = await response.json()
+          this.lastSession = sessionId
+          this.error = null
+        } catch (error) {
+          this.error = String((error && error.message) || error)
+        } finally {
+          this.busy = false
+          this.emit()
+        }
+      },
+    }
+
+    async function post(path, body) {
+      const response = await fetch(API + path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body || {}),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || data.detail || 'HTTP ' + response.status)
+      return data
+    }
+
+    function useStore() {
+      const [, bump] = React.useState(0)
+      React.useEffect(() => store.subscribe(() => bump(version => version + 1)), [])
+      return store
+    }
+
+    function isSessionOn(data, sessionId) {
+      if (!data || !sessionId) return false
+      if (data.session && data.session.id === sessionId) return Boolean(data.session.enabled)
+      if (Array.isArray(data.sessions)) return data.sessions.some(entry => entry && entry.id === sessionId)
+      return false
+    }
+
+    function formatTime(value) {
+      if (!value) return ''
+      const date = new Date(value)
+      if (Number.isNaN(date.getTime())) return String(value)
+      return date.toLocaleString()
+    }
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        const locale = ctx.get('locale')
+        let translate = key => key
+        ctx.effect(() => {
+          if (!locale) return () => {}
+          const disposers = []
+          for (const [id, dict] of Object.entries(DICTIONARIES)) {
+            try {
+              disposers.push(locale.register(NS, id, dict))
+            } catch (ignored) {
+              /* an already-registered (ns, locale) pair is the other half's copy */
+            }
+          }
+          translate = locale.bind(NS)
+          return () => {
+            for (const dispose of disposers) {
+              if (typeof dispose === 'function') dispose()
+            }
+            translate = key => key
+          }
+        }, 'defilade: locale dictionaries')
+
+        const t = key => {
+          try {
+            const value = translate(key)
+            return typeof value === 'string' && value !== key ? value : DICTIONARIES['zh-CN'][key] || key
+          } catch (error) {
+            return DICTIONARIES['zh-CN'][key] || key
+          }
+        }
+
+        function openPanel() {
+          const layout = ctx.get('layout')
+          if (layout && typeof layout.selectPanel === 'function') layout.selectPanel(PANEL)
+        }
+
+        function Mark(props) {
+          const size = props && props.size ? props.size : 24
+          return h(
+            'svg',
+            {
+              viewBox: '0 0 24 24',
+              width: size,
+              height: size,
+              fill: 'none',
+              stroke: 'currentColor',
+              strokeWidth: 1.6,
+              strokeLinecap: 'round',
+              strokeLinejoin: 'round',
+              'aria-hidden': 'true',
+              focusable: 'false',
+              style: { display: 'block', flex: '0 0 auto' },
+            },
+            h('path', { d: 'M12 2.6 4.6 5.6v6c0 4.3 3 8.1 7.4 9.8 4.4-1.7 7.4-5.5 7.4-9.8v-6L12 2.6Z' }),
+            h('path', { d: 'M8.7 11.7 11 14.2l4.4-4.9' }),
+          )
+        }
+
+        /* ------------------------------------------------ composer toggle row */
+
+        function ToggleRow(props) {
+          const state = useStore()
+          const sessionId = (props && (props.sessionId || (props.session && props.session.id))) || null
+          React.useEffect(() => {
+            if (sessionId) store.load(sessionId)
+          }, [sessionId])
+          if (!sessionId) return null
+          const on = isSessionOn(state.data, sessionId)
+          return h(
+            'div',
+            { className: 'dfl-dock' },
+            h('style', null, CSS),
+            h(
+              'button',
+              {
+                type: 'button',
+                role: 'switch',
+                'aria-checked': on ? 'true' : 'false',
+                'aria-label': t('dockHint'),
+                title: t('dockHint'),
+                className: 'dfl-switch' + (on ? ' is-on' : ''),
+                disabled: state.busy,
+                onClick: () => store.toggle(sessionId, !on),
+              },
+              h('span', { className: 'dfl-track' }, h('span', { className: 'dfl-knob' })),
+              h('span', { className: 'dfl-switch-label' }, 'Defilade ' + (on ? t('enabled') : t('disabled'))),
+            ),
+            h('span', { className: 'dfl-dock-note' + (on ? ' is-on' : '') }, on ? t('dockOn') : t('dockOff')),
+            h('button', { type: 'button', className: 'dfl-ghost', onClick: openPanel }, t('openPanel')),
+            state.error ? h('span', { className: 'dfl-error' }, t('failed') + state.error) : null,
+          )
+        }
+
+        /* --------------------------------------------------- knowledge audit */
+
+        function FixModal(props) {
+          const plan = props.plan
+          const [items, setItems] = React.useState(() =>
+            (Array.isArray(plan.items) ? plan.items : []).map(item => ({ ...item, enabled: item.manual ? false : true })),
+          )
+          const [busy, setBusy] = React.useState(false)
+          const [error, setError] = React.useState(null)
+          const executable = items.filter(item => item.enabled && !item.manual)
+
+          const update = (index, patch) =>
+            setItems(current => current.map((item, position) => (position === index ? { ...item, ...patch } : item)))
+
+          const apply = async () => {
+            setBusy(true)
+            setError(null)
+            try {
+              const result = await post('/plan/apply', {
+                items: executable.map(item => ({ kind: item.kind, file: item.file, value: item.value })),
+              })
+              props.onApplied(result)
+            } catch (failure) {
+              setError(String((failure && failure.message) || failure))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          return h(
+            'div',
+            { className: 'dfl-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('planTitle') },
+            h(
+              'div',
+              { className: 'dfl-modal-card' },
+              h(
+                'div',
+                { className: 'dfl-modal-head' },
+                h('h3', null, t('planTitle')),
+                h('span', { className: 'dfl-pill is-warn' }, `${executable.length} / ${items.length} ${t('planSelected')}`),
+              ),
+              h('p', { className: 'dfl-hint' }, t('planNote')),
+              (Array.isArray(plan.notes) ? plan.notes : []).map((note, index) =>
+                h('p', { className: 'dfl-hint', key: 'note-' + index }, '· ' + note),
+              ),
+              error ? h('p', { className: 'dfl-empty dfl-error' }, error) : null,
+              items.length
+                ? items.map((item, index) =>
+                    h(
+                      'div',
+                      { className: 'dfl-plan-row', key: item.key || index },
+                      h('input', {
+                        className: 'dfl-check',
+                        type: 'checkbox',
+                        checked: Boolean(item.enabled),
+                        disabled: busy || Boolean(item.manual),
+                        onChange: event => update(index, { enabled: event.target.checked }),
+                      }),
+                      h(
+                        'div',
+                        { className: 'dfl-plan-main' },
+                        h('span', { className: 'dfl-plan-file', title: item.file }, `${item.title}：${item.file}`),
+                        h('span', { className: 'dfl-plan-detail' }, item.detail || ''),
+                        item.steps && item.steps.length
+                          ? h(
+                              'ol',
+                              { className: 'dfl-plan-steps' },
+                              item.steps.map((step, position) => h('li', { key: 'step-' + position }, step)),
+                            )
+                          : null,
+                      ),
+                      item.manual
+                        ? h('span', { className: 'dfl-pill is-warn' }, t('planManual'))
+                        : item.editable === false
+                          ? h('span', { className: 'dfl-pill is-on' }, item.kind === 'archive' ? t('archiveTag') : t('autoTag'))
+                          : h('input', {
+                              className: 'dfl-input dfl-plan-value',
+                              value: item.value || '',
+                              disabled: busy,
+                              onChange: event => update(index, { value: event.target.value }),
+                            }),
+                    ),
+                  )
+                : h('p', { className: 'dfl-empty' }, t('planEmpty')),
+              h(
+                'div',
+                { className: 'dfl-modal-foot' },
+                h('span', { className: 'dfl-hint' }, `${executable.length} / ${items.length}`),
+                h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: props.onClose }, t('planCancel')),
+                h(
+                  'button',
+                  { type: 'button', className: 'dfl-btn is-primary', disabled: busy || !executable.length, onClick: apply },
+                  t('planApply'),
+                ),
+              ),
+            ),
+          )
+        }
+
+        function AuditCard(props) {
+          const [audit, setAudit] = React.useState(null)
+          const [busy, setBusy] = React.useState(false)
+          const [plan, setPlan] = React.useState(null)
+          const [applied, setApplied] = React.useState(null)
+          const [error, setError] = React.useState(null)
+
+          const runAudit = async () => {
+            setBusy(true)
+            setError(null)
+            try {
+              const response = await fetch(API + '/audit', { credentials: 'same-origin', headers: { accept: 'application/json' } })
+              if (!response.ok) throw new Error('HTTP ' + response.status)
+              setAudit(await response.json())
+            } catch (failure) {
+              setError(String((failure && failure.message) || failure))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const openPlan = async () => {
+            setBusy(true)
+            setError(null)
+            try {
+              const response = await fetch(API + '/plan', { credentials: 'same-origin', headers: { accept: 'application/json' } })
+              if (!response.ok) throw new Error('HTTP ' + response.status)
+              setPlan(await response.json())
+            } catch (failure) {
+              setError(String((failure && failure.message) || failure))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const issues = audit && Array.isArray(audit.issues) ? audit.issues : null
+          return h(
+            'div',
+            { className: 'dfl-card' },
+            h(
+              'div',
+              { className: 'dfl-card-head' },
+              h('h2', null, t('audit')),
+              h(
+                'div',
+                { className: 'dfl-card-head-actions' },
+                h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: runAudit }, t('auditRun')),
+                h('button', { type: 'button', className: 'dfl-btn is-primary', disabled: busy, onClick: openPlan }, t('planRun')),
+              ),
+            ),
+            audit && audit.summary
+              ? h(
+                  'p',
+                  { className: 'dfl-hint' },
+                  `${audit.books} ${t('books')} · ${audit.summary.warn} ${t('auditWarn')} · ${audit.summary.info} ${t('auditInfo')}` +
+                    (audit.profile && audit.profile.latestUpdated ? ` · ${t('latestProgress')} ${audit.profile.latestUpdated}` : ''),
+                )
+              : h('p', { className: 'dfl-hint' }, t('planNote')),
+            error ? h('p', { className: 'dfl-empty dfl-error' }, error) : null,
+            issues && issues.length
+              ? issues
+                  .slice(0, 40)
+                  .map((issue, index) =>
+                    h(
+                      'div',
+                      { className: 'dfl-issue' + (issue.level === 'warn' ? ' is-warn' : ''), key: issue.kind + ':' + issue.file + ':' + index },
+                      h('span', { className: 'dfl-pill' + (issue.level === 'warn' ? ' is-warn' : '') }, issue.kind),
+                      h('span', { className: 'dfl-name' }, issue.file),
+                      h('span', { className: 'dfl-muted' }, issue.detail),
+                    ),
+                  )
+              : issues
+                ? h('p', { className: 'dfl-empty' }, t('auditClean'))
+                : null,
+            applied && applied.changes && applied.changes.length
+              ? h('p', { className: 'dfl-hint' }, `${t('fixDone')} ${applied.changes.length} · ${t('backup')} ${applied.backupDirectory || '—'}`)
+              : null,
+            plan
+              ? h(FixModal, {
+                  plan,
+                  onClose: () => setPlan(null),
+                  onApplied: result => {
+                    setPlan(null)
+                    setApplied(result)
+                    props.reload()
+                    runAudit()
+                  },
+                })
+              : null,
+          )
+        }
+
+        /* ------------------------------------------------------------- digest */
+
+        function DigestCard(props) {
+          const data = props.data
+          const [busy, setBusy] = React.useState(false)
+          const [result, setResult] = React.useState(null)
+          const [error, setError] = React.useState(null)
+          const [promoted, setPromoted] = React.useState(null)
+          const [pruned, setPruned] = React.useState(null)
+          const sessions = data && Array.isArray(data.sessions) ? data.sessions : []
+          const digests = data && Array.isArray(data.digests) ? data.digests : []
+
+          const sync = async sessionId => {
+            setBusy(true)
+            setError(null)
+            try {
+              const outcome = await post('/digest/sync', { session: sessionId || '' })
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'sync failed')
+              setPromoted(outcome.merge)
+              setPruned(outcome.prune)
+              props.reload()
+            } catch (failure) {
+              setError(String((failure && failure.message) || failure))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const prune = async () => {
+            setBusy(true)
+            setError(null)
+            try {
+              const outcome = await post('/digest/prune', {})
+              setPromoted(null)
+              setPruned(outcome)
+              props.reload()
+            } catch (failure) {
+              setError(String((failure && failure.message) || failure))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const promote = async () => {
+            if (!digests.length) return
+            setBusy(true)
+            setError(null)
+            try {
+              const outcome = await post('/digest/promote', { file: digests[0].file })
+              setPromoted(outcome)
+              props.reload()
+            } catch (failure) {
+              setError(String((failure && failure.message) || failure))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const undoPromote = async (file, backupFile) => {
+            setBusy(true)
+            setError(null)
+            try {
+              await post('/digest/promote/undo', { file, backupFile: backupFile || '' })
+              setPromoted(null)
+              props.reload()
+            } catch (failure) {
+              setError(String((failure && failure.message) || failure))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const run = async sessionId => {
+            setBusy(true)
+            setError(null)
+            try {
+              setResult(await post('/digest', { session: sessionId }))
+              props.reload()
+            } catch (failure) {
+              setError(String((failure && failure.message) || failure))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          return h(
+            'div',
+            { className: 'dfl-card' },
+            h(
+              'div',
+              { className: 'dfl-card-head' },
+              h('h2', null, t('digest')),
+              h(
+                'div',
+                { className: 'dfl-card-head-actions' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dfl-btn is-primary',
+                    disabled: busy,
+                    onClick: () => sync(sessions[0] ? sessions[0].id : ''),
+                  },
+                  t('sync'),
+                ),
+                h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: prune }, t('prune')),
+                sessions.length
+                  ? h(
+                      'button',
+                      { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => run(sessions[0].id) },
+                      t('digestRun'),
+                    )
+                  : null,
+              ),
+            ),
+            h('p', { className: 'dfl-hint' }, t('digestHint')),
+            error ? h('p', { className: 'dfl-empty dfl-error' }, error) : null,
+            result && result.ok
+              ? h('p', { className: 'dfl-hint' }, `${t('digestLatest')} ${result.file} · ${result.hits} hits`)
+              : null,
+            pruned && pruned.ok
+              ? h(
+                  'p',
+                  { className: 'dfl-hint' },
+                  `${t('prune')}：扫描 ${pruned.scanned} 条，标注 ${pruned.annotated} 条` +
+                    (pruned.legacy ? ` · 旧版 ${pruned.legacy} 条已停用` : '') +
+                    (pruned.note ? ` · ${pruned.note}` : ''),
+                )
+              : null,
+            promoted && promoted.ok
+              ? h(
+                  'div',
+                  { className: 'dfl-row' },
+                  h('span', { className: 'dfl-name dfl-mono' }, `${t('promoteDone')}：${promoted.file}`),
+                  h(
+                    'span',
+                    { className: 'dfl-pill is-on' },
+                    promoted.mode === 'merge'
+                      ? `+${promoted.added}${promoted.flagged ? ` · ⚠${promoted.flagged}` : ''} · v${promoted.version}`
+                      : `v1.0.0 · ${promoted.lines}${promoted.flagged ? ` · ⚠${promoted.flagged}` : ''}`,
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dfl-ghost',
+                      disabled: busy,
+                      onClick: () => undoPromote(promoted.file, promoted.backupFile),
+                    },
+                    t('promoteUndo'),
+                  ),
+                )
+              : null,
+            sessions.map((entry, index) =>
+              h(
+                'div',
+                { className: 'dfl-row', key: entry.id || index },
+                h('span', { className: 'dfl-name dfl-mono', title: entry.id }, entry.id),
+                h('span', { className: 'dfl-pill' }, t('since') + ' ' + formatTime(entry.since)),
+                h('button', { type: 'button', className: 'dfl-ghost', disabled: busy, onClick: () => sync(entry.id) }, t('digestRunAll')),
+              ),
+            ),
+            digests.length
+              ? digests
+                  .slice(0, 6)
+                  .map((digest, index) =>
+                    h(
+                      'div',
+                      { className: 'dfl-row', key: digest.name || index },
+                      h('span', { className: 'dfl-name dfl-mono', title: digest.file }, digest.name),
+                      h('span', { className: 'dfl-pill' }, String(digest.bytes) + ' B'),
+                      h('span', { className: 'dfl-pill' }, formatTime(digest.updated)),
+                    ),
+                  )
+              : h('p', { className: 'dfl-empty' }, t('digestEmpty')),
+          )
+        }
+
+        /* --------------------------------------------------------- workflows */
+
+        function WorkflowCard(props) {
+          const data = props.data
+          const [busy, setBusy] = React.useState(false)
+          const [error, setError] = React.useState(null)
+          const [notice, setNotice] = React.useState(null)
+          const [importPath, setImportPath] = React.useState('')
+          const [id, setId] = React.useState('')
+          const [title, setTitle] = React.useState('')
+          const [entry, setEntry] = React.useState('')
+          const workflows = data && Array.isArray(data.workflows) ? data.workflows : []
+          const root = data && data.workflowRoot ? data.workflowRoot : ''
+
+          const act = async (path, body, okText) => {
+            setBusy(true)
+            setError(null)
+            setNotice(null)
+            try {
+              const result = await post(path, body)
+              setNotice(okText || 'ok')
+              props.reload()
+              return result
+            } catch (failure) {
+              setError(String((failure && failure.message) || failure))
+              return null
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          return h(
+            'div',
+            { className: 'dfl-card' },
+            h('div', { className: 'dfl-card-head' }, h('h2', null, t('slots'))),
+            root ? h('p', { className: 'dfl-hint dfl-mono' }, t('slotRoot') + ' ' + root) : null,
+            error ? h('p', { className: 'dfl-empty dfl-error' }, error) : null,
+            notice ? h('p', { className: 'dfl-hint' }, notice) : null,
+            workflows.length
+              ? workflows.map((workflow, index) =>
+                  h(
+                    'div',
+                    { className: 'dfl-row', key: workflow.id + ':' + index },
+                    h('span', { className: 'dfl-pill' + (workflow.ok ? ' is-on' : ' is-warn') }, workflow.id),
+                    h('span', { className: 'dfl-name', title: workflow.directory }, workflow.title + (workflow.ok ? '' : ' — ' + t('slotBad'))),
+                    workflow.entry ? h('span', { className: 'dfl-pill' }, workflow.entry) : null,
+                    h('span', { className: 'dfl-pill' }, `${t('slotsFiles')} ${Array.isArray(workflow.files) ? workflow.files.length : 0}`),
+                    h(
+                      'button',
+                      { type: 'button', className: 'dfl-ghost', disabled: busy, onClick: () => act('/workflows/remove', { id: workflow.id }, 'retired') },
+                      t('slotRemove'),
+                    ),
+                  ),
+                )
+              : h('p', { className: 'dfl-empty' }, t('slotEmpty')),
+            h(
+              'div',
+              { className: 'dfl-form' },
+              h('input', {
+                className: 'dfl-input',
+                style: { flex: '1 1 260px' },
+                placeholder: t('slotPath'),
+                value: importPath,
+                onChange: event => setImportPath(event.target.value),
+              }),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dfl-btn',
+                  disabled: busy || !importPath.trim(),
+                  onClick: () => act('/workflows/import', { path: importPath.trim() }, 'imported').then(() => setImportPath('')),
+                },
+                t('slotImport'),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'dfl-form' },
+              h('input', { className: 'dfl-input', placeholder: t('slotId'), value: id, onChange: event => setId(event.target.value) }),
+              h('input', { className: 'dfl-input', placeholder: t('slotTitle'), value: title, onChange: event => setTitle(event.target.value) }),
+              h('input', { className: 'dfl-input', placeholder: t('slotEntry'), value: entry, onChange: event => setEntry(event.target.value) }),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dfl-btn is-primary',
+                  disabled: busy || !id.trim(),
+                  onClick: () =>
+                    act('/workflows/create', { id: id.trim(), title: title.trim(), entry: entry.trim() }, 'created').then(result => {
+                      if (result && result.ok) {
+                        setId('')
+                        setTitle('')
+                        setEntry('')
+                      }
+                    }),
+                },
+                t('slotCreate'),
+              ),
+            ),
+          )
+        }
+
+        /* ------------------------------------------------------ sidebar page */
+
+        function MainPage() {
+          const state = useStore()
+          React.useEffect(() => {
+            store.load(null)
+          }, [])
+          const data = state.data
+          const knowledgeBase = (data && data.knowledgeBase) || null
+          const books = knowledgeBase && Array.isArray(knowledgeBase.books) ? knowledgeBase.books : []
+          const sessions = data && Array.isArray(data.sessions) ? data.sessions : []
+          const missingVersion = knowledgeBase && Array.isArray(knowledgeBase.missingVersion) ? knowledgeBase.missingVersion : []
+          const listed = books.filter(book => !book.index)
+          const reload = () => store.load(store.lastSession)
+
+          return h(
+            'div',
+            { className: 'dfl-page' },
+            h('style', null, CSS),
+            h(
+              'div',
+              { className: 'dfl-inner' },
+              h(
+                'div',
+                { className: 'dfl-head' },
+                h(Mark, { size: 26 }),
+                h(
+                  'div',
+                  { className: 'dfl-head-main' },
+                  h('h1', null, t('title')),
+                  h('p', { className: 'dfl-sub' }, t('subtitle')),
+                ),
+                h(
+                  'div',
+                  { className: 'dfl-head-actions' },
+                  h('span', { className: 'dfl-pill' + (sessions.length ? ' is-on' : '') }, t('sessions') + ' ' + sessions.length),
+                  h('button', { type: 'button', className: 'dfl-ghost', onClick: reload }, t('refresh')),
+                ),
+              ),
+              state.error ? h('p', { className: 'dfl-empty dfl-error' }, t('failed') + state.error) : null,
+              !data && state.loading ? h('p', { className: 'dfl-empty' }, t('loading')) : null,
+              h(
+                'div',
+                { className: 'dfl-card' },
+                h('h2', null, t('knowledgeBase')),
+                h(
+                  'div',
+                  { className: 'dfl-kv' },
+                  h('span', null, t('path') + '：', h('b', { className: 'dfl-mono' }, knowledgeBase ? knowledgeBase.path : '—')),
+                  h('span', null, t('found') + '：', h('b', null, knowledgeBase && knowledgeBase.exists ? '✓' : '✗')),
+                  h('span', null, t('books') + '：', h('b', null, String(listed.length))),
+                  h('span', null, t('missingVersion') + '：', h('b', null, missingVersion.length ? missingVersion.join('、') : t('none'))),
+                ),
+                knowledgeBase && !knowledgeBase.exists
+                  ? h(
+                      'p',
+                      { className: 'dfl-empty' },
+                      t('missing') + ' — ' + t('setPath') + '：' + (Array.isArray(knowledgeBase.candidates) ? knowledgeBase.candidates.join('  ·  ') : ''),
+                    )
+                  : null,
+                listed.length
+                  ? listed.map((book, index) =>
+                      h(
+                        'div',
+                        { className: 'dfl-row', key: book.file || index },
+                        h('span', { className: 'dfl-num' }, book.number === null || book.number === undefined ? '--' : String(book.number).padStart(2, '0')),
+                        h('span', { className: 'dfl-name', title: book.file }, book.title),
+                        h('span', { className: 'dfl-pill' + (book.version ? '' : ' is-warn') }, book.version ? 'v' + book.version : t('missingVersion')),
+                        h('span', { className: 'dfl-pill' }, book.updated || '—'),
+                        h('span', { className: 'dfl-pill' }, String(book.lines)),
+                      ),
+                    )
+                  : h('p', { className: 'dfl-empty' }, knowledgeBase && knowledgeBase.exists ? t('none') : t('missing')),
+              ),
+              h(AuditCard, { reload }),
+              h(DigestCard, { data, reload }),
+              h(WorkflowCard, { data, reload }),
+              h(
+                'div',
+                { className: 'dfl-card' },
+                h('h2', null, t('sessions')),
+                sessions.length
+                  ? sessions.map((entry, index) =>
+                      h(
+                        'div',
+                        { className: 'dfl-row', key: entry.id || index },
+                        h('span', { className: 'dfl-name dfl-mono', title: entry.id }, entry.id),
+                        h('span', { className: 'dfl-pill' }, t('since') + ' ' + formatTime(entry.since)),
+                        h('button', { type: 'button', className: 'dfl-ghost', onClick: () => store.toggle(entry.id, false) }, t('turnOff')),
+                      ),
+                    )
+                  : h('p', { className: 'dfl-empty' }, t('sessionsEmpty')),
+              ),
+            ),
+          )
+        }
+
+        ctx.effect(
+          () =>
+            ctx.slots.inject('sidebar.panellist', () =>
+              ctx.slots.register(
+                { name: 'sidebar.panellist', id: PANEL, order: 24, label: () => t('title'), locale: NS },
+                props => h(Mark, { size: props && props.size ? props.size : 20 }),
+              ),
+            ),
+          'defilade: sidebar entry',
+        )
+
+        ctx.effect(
+          () =>
+            ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, locale: NS }, MainPage)),
+          'defilade: main panel',
+        )
+
+        ctx.effect(
+          () =>
+            ctx.slots.inject('conversation.input.dock', () =>
+              ctx.slots.register({ name: 'conversation.input.dock', id: 'defilade-toggle', order: 5, locale: NS }, ToggleRow),
+            ),
+          'defilade: composer toggle',
+        )
+      },
+    }
+  },
+})

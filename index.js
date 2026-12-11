@@ -19,11 +19,14 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
+import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
 
 export const name = 'defilade'
 export const inject = ['webServer', 'connection']
@@ -305,6 +308,806 @@ function describeBooks(books) {
       return `${number} ${book.title} — ${version}${updated} · ${book.lines} 行`
     })
     .join('\n')
+}
+
+/* --------------------------------------- local library: detect and build it */
+
+const KB_SCHEMA_VERSION = 2
+const LIBRARY_FILE = 'library.json'
+const IMPORT_MARK = '.readonly'
+const IMPORT_LIMIT_BOOKS = 200
+const IMPORT_LIMIT_BYTES = 50 * 1024 * 1024
+const INTEGRATE_THRESHOLD = 0.25
+
+const DETECT_SKIP = new Set([
+  'node_modules',
+  '.git',
+  '.godot',
+  '.defilade-backups',
+  '.trash',
+  '.cache',
+  'imports',
+  '$RECYCLE.BIN',
+  'System Volume Information',
+  'AppData',
+  'Library',
+  'venv',
+  'dist',
+  'build',
+])
+
+function importsDirectory(ctx) {
+  const configured = readConfig().imports
+  if (typeof configured === 'string' && configured.trim()) return configured.trim()
+  return join(knowledgeBaseDirectory(ctx), 'imports')
+}
+
+function readLibrary(directory) {
+  const file = join(directory, LIBRARY_FILE)
+  if (!existsSync(file)) return null
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function writeLibrary(directory, patch) {
+  const current = readLibrary(directory) || {
+    id: createHash('sha256').update(`${directory}:${Date.now()}`).digest('hex').slice(0, 12),
+    createdAt: new Date().toISOString(),
+    label: basename(directory),
+  }
+  const next = { ...current, ...patch, schemaVersion: KB_SCHEMA_VERSION, updatedAt: new Date().toISOString() }
+  try {
+    writeFileSync(join(directory, LIBRARY_FILE), `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+  } catch {
+    return current
+  }
+  return next
+}
+
+function writeConfig(patch) {
+  let current = {}
+  try {
+    current = JSON.parse(readFileSync(configFile(), 'utf8'))
+  } catch {
+    current = {}
+  }
+  const next = { ...current, ...patch }
+  try {
+    mkdirSync(dirname(configFile()), { recursive: true })
+    writeFileSync(configFile(), `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+  } catch {
+    return current
+  }
+  cache = null
+  cacheStamp = -1
+  return next
+}
+
+function sanitizeSlug(value) {
+  const text = String(value || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+  return text.slice(0, 40) || 'library'
+}
+
+function scoreLibraryDirectory(directory, entries) {
+  const books = scanBooks(directory)
+  if (!books.length) return null
+  const evidence = []
+  let score = 0
+  const totalLines = books.reduce((sum, book) => sum + book.lines, 0)
+  if (books.length >= 3) {
+    score += 2
+    evidence.push(`${books.length} 个 .md`)
+  }
+  if (books.length >= 10) {
+    score += 3
+    evidence.push('成规模（≥10 册）')
+  }
+  const numbered = books.filter(book => /^\d{1,2}-/.test(book.file)).length
+  if (numbered >= 2) {
+    score += 3
+    evidence.push(`${numbered} 个编号文件`)
+  }
+  const index = books.find(book => book.index)
+  if (index) {
+    let head = ''
+    try {
+      head = readFileSync(join(directory, index.file), 'utf8').slice(0, 4000)
+    } catch {
+      head = ''
+    }
+    if (/索引|目录|册|books/i.test(head)) {
+      score += 2
+      evidence.push('README 带索引')
+    }
+  }
+  if (books.some(book => book.version)) {
+    score += 2
+    evidence.push('带版本标记')
+  }
+  if (totalLines >= 500) {
+    score += 2
+    evidence.push(`${totalLines} 行`)
+  }
+  if (!score) return null
+  const kind = score >= 5 ? 'kb' : books.length >= 3 ? 'notes' : 'repo-docs'
+  return {
+    path: directory,
+    score,
+    kind,
+    books: books.length,
+    lines: totalLines,
+    numbered,
+    title: index ? index.title : books[0].title,
+    evidence,
+    entries: entries ? entries.length : 0,
+  }
+}
+
+/** Walk the usual places a person keeps notes and score every Markdown cluster. */
+function detectKnowledgeBase(ctx, root) {
+  const roots = []
+  const push = value => {
+    if (typeof value !== 'string' || !value.trim()) return
+    const absolute = resolve(value.trim())
+    if (!roots.includes(absolute)) roots.push(absolute)
+  }
+  push(root)
+  if (!root || !String(root).trim()) {
+    for (const candidate of knowledgeBaseCandidates(ctx)) push(candidate)
+    const documents = join(homedir(), 'Documents')
+    const desktop = join(homedir(), 'Desktop')
+    for (const base of [process.cwd(), sharedDirectory(ctx), documents, desktop, homedir()]) push(base)
+  }
+
+  const seen = new Set()
+  const results = []
+  const queue = roots.map(path => ({ path, depth: 0 }))
+  let budget = 6000
+  while (queue.length && budget > 0) {
+    const { path, depth } = queue.shift()
+    const key = path.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    budget -= 1
+    let entries = []
+    try {
+      entries = readdirSync(path, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    const marked = entries.filter(entry => entry.isFile() && /\.md$/i.test(entry.name)).length
+    if (marked) {
+      const scored = scoreLibraryDirectory(path, entries)
+      if (scored) results.push(scored)
+    }
+    if (depth >= 2) continue
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      if (entry.name.startsWith('.') || DETECT_SKIP.has(entry.name)) continue
+      queue.push({ path: join(path, entry.name), depth: depth + 1 })
+    }
+  }
+  results.sort((left, right) => right.score - left.score || right.books - left.books)
+  return {
+    ok: true,
+    roots,
+    scanned: seen.size,
+    results: results.slice(0, 20),
+    empty: results.length === 0,
+  }
+}
+
+const HANDBOOK_TEMPLATE = `# 手册（总纲）
+
+> 版本 1.0.0
+> 更新 {{DATE}}
+
+这是本机知识库的入口册。它只回答三件事：这套库服务什么、册子怎么编号、什么内容该写进来。
+
+## 三条铁律
+
+1. **先证据，后结论。** 每条结论后面写清是哪一次观察/哪一段代码/哪一个版本得出的；没有证据的推测单独放"待验证"。
+2. **一册一主题。** 一个册子只讲一件事；跨主题的内容拆册，不要堆在一个文件里。
+3. **被推翻的结论不删，标作废。** 用「已过时 · 不再启用」标注，保留原句，方便回溯为什么改。
+
+## 编号与版本
+
+- 文件名 \`NN-主题.md\`，NN 两位数字，按依赖顺序排列（总纲 01，环境 02，越往后越靠近具体工作）。
+- 每册开头写 \`> 版本 X.Y.Z\`：X 换主题、Y 加章节、Z 修错别字。
+- 每册开头写 \`> 更新 YYYY-MM-DD\`，体检会用这个日期判断册子是否过期。
+
+## 这套库服务什么
+
+{{SCOPE}}
+
+## 册子结构
+
+（运行一次体检与修复方案后，这里会自动补全索引。）
+`
+
+function ensureHandbook(directory) {
+  const file = join(directory, '01-手册.md')
+  if (existsSync(file)) return false
+  const text = HANDBOOK_TEMPLATE.replace('{{DATE}}', today()).replace('{{SCOPE}}', '待填写：这套知识库覆盖的项目与范围。')
+  writeFileSync(file, text, 'utf8')
+  return true
+}
+
+function ensureReadme(directory) {
+  const file = join(directory, 'README.md')
+  if (!existsSync(file)) {
+    const text = [
+      '# 知识库',
+      '',
+      '> 由 dsh-defilade 生成。索引块由插件维护，块外内容可自由编辑。',
+      '',
+      '<!-- defilade:index:start -->',
+      '<!-- defilade:index:end -->',
+      '',
+    ].join('\n')
+    writeFileSync(file, text, 'utf8')
+    return true
+  }
+  return false
+}
+
+/** Create a fresh library, or adopt an existing folder without moving a single file. */
+function bootstrapKnowledgeBase(ctx, input) {
+  const mode = input && input.mode === 'adopt' ? 'adopt' : 'new'
+  const raw = input && typeof input.path === 'string' ? input.path.trim() : ''
+  const target = raw ? resolve(raw) : knowledgeBaseDirectory(ctx)
+  if (!target) return { ok: false, reason: 'no-path', detail: '没有可用的目标目录' }
+  const existed = existsSync(target)
+  if (mode === 'adopt' && !existed) {
+    return { ok: false, reason: 'missing', detail: `目录不存在：${target}` }
+  }
+  const books = scanBooks(target)
+  if (mode === 'adopt' && !books.length) {
+    return { ok: false, reason: 'empty', detail: `${target} 里没有 Markdown 文件，改用 mode=new 新建` }
+  }
+  try {
+    mkdirSync(target, { recursive: true })
+    mkdirSync(join(target, 'imports'), { recursive: true })
+  } catch (error) {
+    return { ok: false, reason: 'no-access', detail: String((error && error.message) || error) }
+  }
+  const changes = []
+  if (ensureHandbook(target)) changes.push('01-手册.md')
+  if (ensureReadme(target)) changes.push('README.md')
+  const library = writeLibrary(target, { label: basename(target) })
+  try {
+    rebuildIndex(target)
+    changes.push('README 索引')
+  } catch {
+    /* index rebuild is best effort */
+  }
+  writeConfig({ knowledgeBase: target })
+  return {
+    ok: true,
+    mode,
+    path: target,
+    created: !existed,
+    books: scanBooks(target).filter(book => !book.index).length,
+    changes,
+    library,
+  }
+}
+
+/* ------------------------------------------- other people's libraries: in/out */
+
+function collectMarkdown(root, limit = 400) {
+  const files = []
+  const walk = (directory, depth) => {
+    if (files.length >= limit || depth > 4) return
+    let entries = []
+    try {
+      entries = readdirSync(directory, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (files.length >= limit) return
+      if (entry.name.startsWith('.') || DETECT_SKIP.has(entry.name)) continue
+      const full = join(directory, entry.name)
+      if (entry.isDirectory()) walk(full, depth + 1)
+      else if (/\.md$/i.test(entry.name)) files.push(full)
+    }
+  }
+  walk(root, 0)
+  return files
+}
+
+function psQuote(value) {
+  return `'${String(value).replace(/'/g, "''")}'`
+}
+
+/** Expand a .zip into target. Uses the platform tool; no npm dependency. */
+function expandArchive(archive, target) {
+  if (extname(archive).toLowerCase() !== '.zip') {
+    return { ok: false, reason: 'unsupported-archive', detail: '只支持 .zip；其它压缩包先解压成目录再导入' }
+  }
+  mkdirSync(target, { recursive: true })
+  const command =
+    process.platform === 'win32'
+      ? {
+          file: 'powershell.exe',
+          args: [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `Expand-Archive -LiteralPath ${psQuote(archive)} -DestinationPath ${psQuote(target)} -Force`,
+          ],
+        }
+      : { file: 'unzip', args: ['-oq', archive, '-d', target] }
+  const result = spawnSync(command.file, command.args, { windowsHide: true, timeout: 120000 })
+  if (result.error || result.status !== 0) {
+    return {
+      ok: false,
+      reason: 'expand-failed',
+      detail: `解压失败：${(result.error && result.error.message) || (result.stderr && result.stderr.toString().slice(0, 200)) || 'unknown'}。改成目录再导入。`,
+    }
+  }
+  return { ok: true }
+}
+
+function listImports(ctx) {
+  const root = importsDirectory(ctx)
+  if (!existsSync(root)) return []
+  let names = []
+  try {
+    names = readdirSync(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const items = []
+  for (const entry of names) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    const path = join(root, entry.name)
+    let manifest = null
+    try {
+      manifest = JSON.parse(readFileSync(join(path, 'manifest.json'), 'utf8'))
+    } catch {
+      manifest = null
+    }
+    const books = scanBooks(path).filter(book => !book.index)
+    items.push({
+      slug: entry.name,
+      path,
+      label: (manifest && manifest.label) || entry.name,
+      importedAt: (manifest && manifest.importedAt) || null,
+      source: (manifest && manifest.source) || null,
+      books: books.length,
+      lines: books.reduce((sum, book) => sum + book.lines, 0),
+      readonly: existsSync(join(path, IMPORT_MARK)),
+    })
+  }
+  items.sort((left, right) => String(right.importedAt).localeCompare(String(left.importedAt)))
+  return items
+}
+
+/** Copy someone else's library into imports/<slug>-<hash>; never touches local books. */
+function importLibrary(ctx, input) {
+  const raw = input && typeof input.source === 'string' ? input.source.trim() : ''
+  if (!raw) return { ok: false, reason: 'no-source', detail: '需要 source：目录、.zip 或单个 .md' }
+  const source = resolve(raw)
+  if (!existsSync(source)) return { ok: false, reason: 'missing', detail: `路径不存在：${source}` }
+  const root = importsDirectory(ctx)
+  try {
+    mkdirSync(root, { recursive: true })
+  } catch (error) {
+    return { ok: false, reason: 'no-access', detail: String((error && error.message) || error) }
+  }
+
+  const hash = createHash('sha256').update(`${source}:${Date.now()}`).digest('hex').slice(0, 8)
+  const label = (input && typeof input.label === 'string' && input.label.trim()) || basename(source).replace(/\.(zip|md)$/i, '')
+  let slug = `${sanitizeSlug(label)}-${hash}`
+  let destination = join(root, slug)
+  let attempt = 2
+  while (existsSync(destination)) {
+    slug = `${sanitizeSlug(label)}-${hash}-${attempt}`
+    destination = join(root, slug)
+    attempt += 1
+  }
+
+  let staging = destination
+  const stat = statSync(source)
+  if (stat.isFile() && extname(source).toLowerCase() === '.zip') {
+    staging = `${destination}.tmp`
+    const expanded = expandArchive(source, staging)
+    if (!expanded.ok) {
+      try {
+        rmSync(staging, { recursive: true, force: true })
+      } catch {
+        /* ignore */
+      }
+      return expanded
+    }
+  } else if (stat.isFile()) {
+    mkdirSync(destination, { recursive: true })
+    copyFileSync(source, join(destination, basename(source)))
+    staging = destination
+  } else {
+    try {
+      cpSync(source, destination, { recursive: true })
+    } catch (error) {
+      return { ok: false, reason: 'copy-failed', detail: String((error && error.message) || error) }
+    }
+  }
+
+  const files = collectMarkdown(staging)
+  if (!files.length) {
+    try {
+      rmSync(destination, { recursive: true, force: true })
+      rmSync(staging, { recursive: true, force: true })
+    } catch {
+      /* ignore */
+    }
+    return { ok: false, reason: 'no-books', detail: '来源里没有 Markdown 文件' }
+  }
+  if (files.length > IMPORT_LIMIT_BOOKS) {
+    return { ok: false, reason: 'too-many', detail: `导入 ${files.length} 个文件，超过上限 ${IMPORT_LIMIT_BOOKS}` }
+  }
+  let bytes = 0
+  const manifestFiles = files.map(file => {
+    const info = statSync(file)
+    bytes += info.size
+    return {
+      name: file.slice(staging.length + 1).replace(/\\/g, '/'),
+      sha256: createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 16),
+      lines: readFileSync(file, 'utf8').split(/\r?\n/).length,
+    }
+  })
+  if (bytes > IMPORT_LIMIT_BYTES) {
+    return {
+      ok: false,
+      reason: 'too-large',
+      detail: `体积 ${(bytes / 1048576).toFixed(1)} MB，超过上限 ${IMPORT_LIMIT_BYTES / 1048576} MB`,
+    }
+  }
+
+  const manifest = {
+    schemaVersion: KB_SCHEMA_VERSION,
+    label,
+    source,
+    importedAt: new Date().toISOString(),
+    books: files.length,
+    lines: manifestFiles.reduce((sum, file) => sum + file.lines, 0),
+    bytes,
+    files: manifestFiles,
+  }
+  writeFileSync(join(destination, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+  writeFileSync(join(destination, IMPORT_MARK), '只读导入库：合并动作只读这里，永不写回。\n', 'utf8')
+  if (staging !== destination) {
+    try {
+      rmSync(staging, { recursive: true, force: true })
+    } catch {
+      /* ignore */
+    }
+  }
+  return { ok: true, slug, path: destination, label, books: files.length, lines: manifest.lines, bytes }
+}
+
+/** Prepare this machine's library for someone else to import. */
+function exportLibrary(ctx, input) {
+  const raw = input && typeof input.target === 'string' ? input.target.trim() : ''
+  if (!raw) return { ok: false, reason: 'no-target', detail: '需要 target：导出目录' }
+  const target = resolve(raw)
+  const source = knowledgeBaseDirectory(ctx)
+  if (!existsSync(source)) return { ok: false, reason: 'no-library', detail: `本机知识库不存在：${source}` }
+  try {
+    mkdirSync(target, { recursive: true })
+  } catch (error) {
+    return { ok: false, reason: 'no-access', detail: String((error && error.message) || error) }
+  }
+  let names = []
+  try {
+    names = readdirSync(source, { withFileTypes: true })
+  } catch (error) {
+    return { ok: false, reason: 'no-access', detail: String((error && error.message) || error) }
+  }
+  const copied = []
+  for (const entry of names) {
+    if (!entry.isFile() || !/\.(md|json)$/i.test(entry.name)) continue
+    if (entry.name === 'library.json') continue
+    try {
+      copyFileSync(join(source, entry.name), join(target, entry.name))
+      copied.push(entry.name)
+    } catch {
+      /* skip unreadable file */
+    }
+  }
+  const books = scanBooks(source).filter(book => !book.index)
+  const manifest = {
+    schemaVersion: KB_SCHEMA_VERSION,
+    label: (readLibrary(source) || {}).label || basename(source),
+    exportedAt: new Date().toISOString(),
+    books: books.length,
+    lines: books.reduce((sum, book) => sum + book.lines, 0),
+    files: copied,
+  }
+  writeFileSync(join(target, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+  return { ok: true, path: target, books: books.length, files: copied.length }
+}
+
+/* ------------------------------------------------ integrating several libraries */
+
+const TOKEN_STOP = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', '不是', '可以', '就是', '这个', '那个', '我们', '因为', '所以',
+  '已经', '需要', '一个', '如果', '但是', '然后', '还是', '这样', '那样', '什么', '怎么', '没有', '现在', '时候',
+])
+
+function tokensOf(text) {
+  const set = new Set()
+  const lower = String(text || '').toLowerCase()
+  for (const word of lower.match(/[a-z][a-z0-9_]{2,}/g) || []) {
+    if (!TOKEN_STOP.has(word)) set.add(word)
+  }
+  for (const run of lower.match(/[\u4e00-\u9fa5]+/g) || []) {
+    if (run.length === 1) {
+      set.add(run)
+      continue
+    }
+    for (let index = 0; index + 2 <= run.length; index += 1) set.add(run.slice(index, index + 2))
+  }
+  return set
+}
+
+function jaccard(left, right) {
+  if (!left.size || !right.size) return 0
+  let shared = 0
+  for (const value of left) if (right.has(value)) shared += 1
+  return shared / (left.size + right.size - shared)
+}
+
+function readBookText(directory, book) {
+  try {
+    return readFileSync(join(directory, book.file), 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+function contentLines(text) {
+  return text
+    .split(/\r?\n/)
+    .map(line => line.replace(/^[\s>#*+\-0-9.、（）()]+/, '').replace(/\s+/g, ' ').trim())
+    .filter(line => line.length >= 12)
+    .filter(line => !/^\|/.test(line) && !/\|\s*\*{0,2}$/.test(line))
+    .filter(line => !/^(版本|更新|来源|生成时间|状态|路径)\s*[:：]?\s/.test(line))
+    .filter(line => !/^(https?:\/\/|`{3})/.test(line))
+}
+
+function lineKey(line) {
+  return line.slice(0, 80).toLowerCase()
+}
+
+/** Every library that can take part in an integration, local one first. */
+function librarySources(ctx) {
+  const localPath = knowledgeBaseDirectory(ctx)
+  const sources = [
+    {
+      slug: 'local',
+      label: (readLibrary(localPath) || {}).label || basename(localPath),
+      path: localPath,
+      local: true,
+      books: scanBooks(localPath).filter(book => !book.index),
+    },
+  ]
+  for (const imported of listImports(ctx)) {
+    sources.push({ ...imported, local: false, books: scanBooks(imported.path).filter(book => !book.index) })
+  }
+  return sources
+}
+
+/** Group imported books under the local book they overlap with, and flag conflicts. */
+function buildIntegrationReport(ctx) {
+  const sources = librarySources(ctx)
+  const local = sources.find(source => source.local)
+  const imported = sources.filter(source => !source.local)
+  if (!local) return { ok: false, reason: 'no-library', detail: '本机没有知识库' }
+  if (!imported.length) {
+    return { ok: true, clusters: [], empty: true, note: '还没有导入别人的知识库：先「导入他人知识库」再整合。' }
+  }
+
+  const localIndex = local.books.map(book => {
+    const text = readBookText(local.path, book)
+    return {
+      book,
+      text,
+      tokens: tokensOf(text.slice(0, 12000)),
+      titleTokens: tokensOf(book.title),
+      keys: new Set(contentLines(text).map(lineKey)),
+    }
+  })
+
+  const incoming = []
+  for (const source of imported) {
+    for (const book of source.books) {
+      const text = readBookText(source.path, book)
+      incoming.push({
+        source,
+        book,
+        text,
+        tokens: tokensOf(text.slice(0, 12000)),
+        titleTokens: tokensOf(book.title),
+        keys: new Set(contentLines(text).map(lineKey)),
+      })
+    }
+  }
+
+  const clusters = []
+  const claimed = new Set()
+  for (const anchor of localIndex) {
+    const matches = []
+    for (const item of incoming) {
+      const similarity =
+        0.6 * jaccard(anchor.titleTokens, item.titleTokens) + 0.4 * jaccard(anchor.tokens, item.tokens)
+      if (similarity < INTEGRATE_THRESHOLD) continue
+      claimed.add(`${item.source.slug}/${item.book.file}`)
+      matches.push({ item, similarity })
+    }
+    if (!matches.length) continue
+    clusters.push(makeCluster(`cluster-${clusters.length + 1}`, anchor, matches))
+  }
+
+  const leftovers = incoming.filter(item => !claimed.has(`${item.source.slug}/${item.book.file}`))
+  if (leftovers.length) {
+    clusters.push(makeCluster(`cluster-${clusters.length + 1}`, null, leftovers.map(item => ({ item, similarity: 0 }))))
+  }
+
+  return {
+    ok: true,
+    threshold: INTEGRATE_THRESHOLD,
+    sources: sources.map(source => ({ slug: source.slug, label: source.label, local: Boolean(source.local), books: source.books.length })),
+    clusters,
+    empty: clusters.length === 0,
+  }
+}
+
+function makeCluster(id, anchor, matches) {
+  const localKeys = anchor ? anchor.keys : new Set()
+  const seen = new Set()
+  const additions = []
+  const conflicts = []
+  let overlap = 0
+  for (const { item, similarity } of matches) {
+    for (const line of contentLines(item.text)) {
+      const key = lineKey(line)
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      if (localKeys.has(key)) {
+        overlap += 1
+        continue
+      }
+      const superseded = SUPERSEDED_CLAIMS.find(claim => claim.pattern.test(line))
+      if (superseded) {
+        conflicts.push({ line, reason: superseded.note, from: `${item.source.label}/${item.book.file}` })
+        continue
+      }
+      additions.push({ line, from: `${item.source.label}/${item.book.file}`, slug: item.source.slug, file: item.book.file })
+    }
+  }
+  return {
+    id,
+    title: anchor ? anchor.book.title : matches[0].item.book.title,
+    local: anchor ? anchor.book.file : null,
+    localNumber: anchor ? anchor.book.number : null,
+    imports: matches.map(({ item, similarity }) => ({
+      slug: item.source.slug,
+      label: item.source.label,
+      file: item.book.file,
+      title: item.book.title,
+      similarity: Number(similarity.toFixed(2)),
+    })),
+    overlap,
+    additions: additions.slice(0, 200),
+    conflicts: conflicts.slice(0, 50),
+    action: conflicts.length ? 'conflict' : additions.length ? 'append' : 'skip',
+    appendCount: additions.length,
+    conflictCount: conflicts.length,
+  }
+}
+
+/** Apply the clusters the user ticked; local books only, always backed up first. */
+function applyIntegration(ctx, picks) {
+  const directory = knowledgeBaseDirectory(ctx)
+  const report = buildIntegrationReport(ctx)
+  if (!report.ok) return report
+  const wanted = new Set((Array.isArray(picks) ? picks : []).filter(value => typeof value === 'string'))
+  const applied = []
+  const skipped = []
+  const stamp = stampNow()
+  const backupDirectory = join(directory, '.defilade-backups', `integrate-${stamp}`)
+  const touched = new Set()
+
+  for (const cluster of report.clusters) {
+    if (!wanted.has(cluster.id)) continue
+    if (!cluster.additions.length) {
+      skipped.push({ id: cluster.id, reason: 'nothing-new', detail: '没有可并入的新内容' })
+      continue
+    }
+    if (!cluster.local) {
+      // No local book of this topic yet: create one so the imported knowledge lands somewhere.
+      const number = nextBookNumber(directory)
+      const file = `${padNumber(number)}-${safeTitle(cluster.title)}.md`
+      const target = join(directory, file)
+      if (existsSync(target)) {
+        skipped.push({ id: cluster.id, reason: 'exists', detail: `目标册已存在：${file}` })
+        continue
+      }
+      const slugs = [...new Set(cluster.additions.map(item => item.slug))].join(', ')
+      const body = cluster.additions.map(item => `- [${item.from}] ${item.line}`).join('\n')
+      const text = [
+        `# ${cluster.title}`,
+        '',
+        '> 版本 1.0.0',
+        `> 更新 ${today()}`,
+        '',
+        `> 来源：由「整合」动作从他人知识库（${slugs}）首次建立。只收录本机原本没有的条目，冲突项未写入。`,
+        '',
+        '## 条目',
+        '',
+        body,
+        '',
+      ].join('\n')
+      try {
+        writeFileSync(target, text, 'utf8')
+      } catch (error) {
+        skipped.push({ id: cluster.id, reason: 'write-failed', detail: String((error && error.message) || error) })
+        continue
+      }
+      applied.push({ id: cluster.id, file, added: cluster.additions.length, slugs, created: true })
+      continue
+    }
+    const target = join(directory, cluster.local)
+    if (!existsSync(target)) {
+      skipped.push({ id: cluster.id, reason: 'missing', detail: `本机册不存在：${cluster.local}` })
+      continue
+    }
+    if (!touched.has(cluster.local)) {
+      try {
+        mkdirSync(backupDirectory, { recursive: true })
+        copyFileSync(target, join(backupDirectory, cluster.local))
+      } catch (error) {
+        skipped.push({ id: cluster.id, reason: 'backup-failed', detail: String((error && error.message) || error) })
+        continue
+      }
+      touched.add(cluster.local)
+    }
+    let text = ''
+    try {
+      text = readFileSync(target, 'utf8')
+    } catch (error) {
+      skipped.push({ id: cluster.id, reason: 'read-failed', detail: String((error && error.message) || error) })
+      continue
+    }
+    const slugs = [...new Set(cluster.additions.map(item => item.slug))].join(', ')
+    const body = cluster.additions.map(item => `- [${item.from}] ${item.line}`).join('\n')
+    const section = `\n\n## 并入 · ${today()} · 来源 ${slugs}\n\n> 由「整合」动作从他人知识库并入；只追加本机没有的内容，冲突项未写入。\n\n${body}\n`
+    writeFileSync(target, `${text.trimEnd()}${section}`, 'utf8')
+    applied.push({ id: cluster.id, file: cluster.local, added: cluster.additions.length, slugs })
+  }
+
+  if (applied.length) {
+    try {
+      rebuildIndex(directory)
+    } catch {
+      /* index rebuild is best effort */
+    }
+    writeLibrary(directory, { lastIntegratedAt: new Date().toISOString() })
+  }
+  return {
+    ok: true,
+    applied,
+    skipped,
+    backup: applied.length ? backupDirectory : null,
+  }
 }
 
 /* ---------------------------------------------------------------- audit */
@@ -1585,6 +2388,10 @@ function snapshot(ctx, sessionId) {
       candidates: knowledgeBaseCandidates(ctx),
       books,
       missingVersion,
+      library: readLibrary(knowledgeBase),
+      imports: listImports(ctx),
+      importsPath: importsDirectory(ctx),
+      empty: books.filter(book => !book.index).length === 0,
     },
     workflows: scanWorkflows(ctx),
     workflowRoot: workflowRoot(ctx),
@@ -1689,6 +2496,49 @@ async function route(ctx, req, res) {
     return
   }
 
+  if (tail === 'detect') {
+    if (!requirePost(req, res)) return
+    const body = await readJsonBody(req)
+    sendJson(res, 200, detectKnowledgeBase(ctx, typeof body.root === 'string' ? body.root : ''))
+    return
+  }
+
+  if (tail === 'bootstrap') {
+    if (!requirePost(req, res)) return
+    const body = await readJsonBody(req)
+    const result = bootstrapKnowledgeBase(ctx, { path: body.path, mode: body.mode })
+    sendJson(res, result.ok ? 200 : 400, result)
+    return
+  }
+
+  if (tail === 'import') {
+    if (!requirePost(req, res)) return
+    const body = await readJsonBody(req)
+    const result = importLibrary(ctx, { source: body.source, label: body.label })
+    sendJson(res, result.ok ? 200 : 400, result)
+    return
+  }
+
+  if (tail === 'export') {
+    if (!requirePost(req, res)) return
+    const body = await readJsonBody(req)
+    const result = exportLibrary(ctx, { target: body.target })
+    sendJson(res, result.ok ? 200 : 400, result)
+    return
+  }
+
+  if (tail === 'integrate' || tail === 'integrate/apply') {
+    if (!requirePost(req, res)) return
+    const body = await readJsonBody(req)
+    if (tail === 'integrate/apply' || body.confirm === true) {
+      const result = applyIntegration(ctx, body.picks)
+      sendJson(res, result.ok ? 200 : 400, { ...result, report: buildIntegrationReport(ctx) })
+      return
+    }
+    sendJson(res, 200, buildIntegrationReport(ctx))
+    return
+  }
+
   if (tail === 'digest/sync') {
     if (!requirePost(req, res)) return
     const body = await readJsonBody(req)
@@ -1768,9 +2618,28 @@ const TOOL_PARAMETERS = {
   properties: {
     action: {
       type: 'string',
-      enum: ['status', 'list', 'read', 'search', 'digest', 'sync', 'promote', 'undo-promote', 'prune', 'audit', 'fix', 'slots', 'capture'],
+      enum: [
+        'status',
+        'list',
+        'read',
+        'search',
+        'digest',
+        'sync',
+        'promote',
+        'undo-promote',
+        'prune',
+        'audit',
+        'fix',
+        'slots',
+        'capture',
+        'detect',
+        'bootstrap',
+        'import',
+        'export',
+        'integrate',
+      ],
       description:
-        'status: activation + knowledge base summary. list: every book with version and topic. read: one book by number or file name. search: keyword across all books. digest: write this conversation\'s Defilade-related experience into the draft inbox. promote: turn one draft into a numbered, indexed book of the library. audit: full-library health and currency check. fix: without `confirm` returns a repair plan (metadata, numbering, archiving, index); with `confirm: true` applies it after backing the files up. slots: workflow slots. capture: append `notes` to the draft inbox.',
+        'status: activation + knowledge base summary. list: every book with version and topic. read: one book by number or file name. search: keyword across all books. digest: write this conversation\'s Defilade-related experience into the draft inbox. promote: turn one draft into a numbered, indexed book of the library. audit: full-library health and currency check. fix: without `confirm` returns a repair plan (metadata, numbering, archiving, index); with `confirm: true` applies it after backing the files up. slots: workflow slots. capture: append `notes` to the draft inbox. detect: scan this machine for existing Markdown knowledge bases (pass `root` to narrow the scan). bootstrap: create (`mode: new`) or adopt (`mode: adopt`) a library at `path`. import: copy someone else\'s library (directory, .zip or one .md) into imports/ under `source`. export: copy this library to `target` so another person can import it. integrate: without `confirm` returns an integration report across the local and imported libraries; with `confirm: true` and `picks` applies the chosen clusters to local books.',
     },
     book: { type: 'string', description: 'Book number (`11`) or file name (`11-源工程基线.md`); used by read.' },
     keyword: { type: 'string', description: 'Keyword; used by search.' },
@@ -1786,6 +2655,17 @@ const TOOL_PARAMETERS = {
     notes: { type: 'string', description: 'Markdown notes for capture — new experience worth keeping, with the evidence you saw.' },
     draft: { type: 'string', description: 'Draft file name inside the digest inbox; used by promote. Omit for the newest draft.' },
     backup: { type: 'string', description: 'Backup file path returned by promote; used by undo-promote to restore the pre-merge book.' },
+    root: { type: 'string', description: 'Directory to narrow the detect scan to; omit to scan the usual places.' },
+    path: { type: 'string', description: 'Target directory for bootstrap. Omit to use the configured knowledge base.' },
+    mode: { type: 'string', enum: ['new', 'adopt'], description: 'bootstrap: new creates a fresh library; adopt takes over an existing folder without moving files.' },
+    source: { type: 'string', description: 'import: path to a directory, .zip or single .md holding someone else\'s library.' },
+    target: { type: 'string', description: 'export: directory to write the shareable copy into.' },
+    label: { type: 'string', description: 'import: human readable name for the imported library.' },
+    picks: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'integrate: cluster ids (from the report) to apply. Only these local books are touched.',
+    },
   },
   required: ['action'],
   additionalProperties: false,
@@ -1838,6 +2718,102 @@ function createTool(ctx) {
           `- 草稿区：${view.inbox}（${view.digests.length} 份）`,
         ]
         return { ok: true, text: lines.join('\n'), knowledgeBase: directory }
+      }
+
+      if (action === 'detect') {
+        const result = detectKnowledgeBase(ctx, input.root)
+        if (result.empty) {
+          return { ok: true, text: `## 本机知识库识别\n- 扫描 ${result.scanned} 个目录，没有发现 Markdown 知识集群\n- 用 bootstrap（mode=new）新建一个，或把 root 指到你的笔记目录再扫一次`, results: [] }
+        }
+        const lines = result.results.map((item, index) => {
+          const evidence = item.evidence.length ? ` · ${item.evidence.join(' / ')}` : ''
+          return `${index + 1}. [${item.score}] ${item.path}（${item.books} 册 · ${item.lines} 行 · ${item.kind}）${evidence}`
+        })
+        return {
+          ok: true,
+          text: [`## 本机知识库识别（扫描 ${result.scanned} 个目录）`, ...lines, '', '最高分那条用 bootstrap（mode=adopt，path 填该路径）接管'].join('\n'),
+          results: result.results,
+        }
+      }
+
+      if (action === 'bootstrap') {
+        const result = bootstrapKnowledgeBase(ctx, { path: input.path, mode: input.mode })
+        if (!result.ok) return { ok: false, reason: result.reason, text: `生成失败：${result.detail || result.reason}` }
+        return {
+          ok: true,
+          text: [
+            `## 知识库已就绪（${result.mode === 'adopt' ? '接管已有目录' : '新建'}）`,
+            `- 路径：${result.path}${result.created ? '（新建）' : ''}`,
+            `- 册子：${result.books} 册`,
+            `- 写入：${result.changes.length ? result.changes.join('、') : '无（已是完整结构）'}`,
+            `- 已写入 config.json 的 knowledgeBase`,
+          ].join('\n'),
+          path: result.path,
+        }
+      }
+
+      if (action === 'import') {
+        const result = importLibrary(ctx, { source: input.source, label: input.label })
+        if (!result.ok) return { ok: false, reason: result.reason, text: `导入失败：${result.detail || result.reason}` }
+        return {
+          ok: true,
+          text: [
+            '## 已导入他人知识库',
+            `- 名称：${result.label}`,
+            `- 位置：${result.path}`,
+            `- 册子：${result.books} 个文件 · ${result.lines} 行 · ${(result.bytes / 1048576).toFixed(2)} MB`,
+            '- 本机册未被改写；用 integrate 看整合报告',
+          ].join('\n'),
+          slug: result.slug,
+        }
+      }
+
+      if (action === 'export') {
+        const result = exportLibrary(ctx, { target: input.target })
+        if (!result.ok) return { ok: false, reason: result.reason, text: `导出失败：${result.detail || result.reason}` }
+        return {
+          ok: true,
+          text: `## 已导出\n- 位置：${result.path}\n- 册子：${result.books} 册 · ${result.files} 个文件\n- 对方用 import 指向这个目录即可`,
+          path: result.path,
+        }
+      }
+
+      if (action === 'integrate') {
+        if (input.confirm === true) {
+          const result = applyIntegration(ctx, input.picks)
+          if (!result.ok) return { ok: false, reason: result.reason, text: `整合失败：${result.detail || result.reason}` }
+          const lines = result.applied.length
+            ? result.applied.map(item => `- ${item.file}：并入 ${item.added} 条（来源 ${item.slugs}）`)
+            : ['- 没有可并入的内容']
+          const skipped = result.skipped.length ? result.skipped.map(item => `- 跳过 ${item.id}：${item.detail}`) : []
+          return {
+            ok: true,
+            text: [
+              '## 整合已执行',
+              ...lines,
+              ...skipped,
+              result.backup ? `- 备份：${result.backup}` : '- 没有写入，未产生备份',
+            ].join('\n'),
+            applied: result.applied,
+          }
+        }
+        const report = buildIntegrationReport(ctx)
+        if (!report.ok) return { ok: false, reason: report.reason, text: `整合报告失败：${report.detail || report.reason}` }
+        if (report.empty) return { ok: true, text: `## 整合报告\n- ${report.note}`, clusters: [] }
+        const lines = report.clusters.map(cluster => {
+          const sources = cluster.imports.map(item => `${item.label}/${item.file}(${item.similarity})`).join('、')
+          return `- [${cluster.id}] ${cluster.title}${cluster.local ? ` ← 本机 ${cluster.local}` : '（仅他人库）'} · 重叠 ${cluster.overlap} · 可并入 ${cluster.appendCount} · 冲突 ${cluster.conflictCount}\n  来源：${sources}`
+        })
+        return {
+          ok: true,
+          text: [
+            `## 整合报告（阈值 ${report.threshold}）`,
+            ...lines,
+            '',
+            '把要执行的那几条 id 传给 integrate 并带 confirm=true；冲突项不会自动写入。',
+          ].join('\n'),
+          clusters: report.clusters.map(cluster => ({ id: cluster.id, title: cluster.title, action: cluster.action, appendCount: cluster.appendCount, conflictCount: cluster.conflictCount })),
+        }
       }
 
       if (action === 'list') {

@@ -158,6 +158,63 @@ dsh plugin --profile desktop add <本目录>
 
 所有路由先过 `connection.requestRejection()`，未授权直接 403。
 
+## 知识库从零开始：识别 / 生成 / 注入 / 整合
+
+每台设备各有一套知识库，插件不上传、不同步、不读别人的库。新设备装好后面板显示「本机还没有知识库」，四步即可建起自己的库并接纳别人的库。
+
+### 1. 识别本机已有知识（`detect`）
+
+```bash
+defilade action=detect                 # 扫当前目录 / 桌面 / 文档 / 用户目录
+defilade action=detect root=D:/notes   # 只扫指定目录
+```
+
+扫描根默认包含 `DEFILADE_KB`、`config.knowledgeBase`、当前工作目录、`~/Documents`、`~/Desktop`、`~`（限深 2 层）。评分证据：`.md` 数量、`NN-名称.md` 命名、README 是否带索引、是否有 `> 版本 X.Y.Z`、总行数；`score ≥ 5` 判为知识库，其余标记为 `notes` / `repo-docs`。
+
+### 2. 生成或采用知识库（`bootstrap`）
+
+```bash
+defilade action=bootstrap mode=new    path=D:/notes/my-kb   # 新建空库
+defilade action=bootstrap mode=adopt  path=D:/notes/old-kb  # 接管已有目录
+```
+
+- `new`：写 `01-手册.md`（三条铁律 / 编号与版本约定）、带受管索引的 `README.md`、`imports/`、`library.json`
+- `adopt`：**不移动任何文件**，只补缺的 `01-手册.md`、重建 README 索引、写 `library.json`；编号与元数据漂移交给 `fix`
+- 两种模式都会把 `knowledgeBase` 写进 `config.json`
+
+### 3. 注入别人的库（`import` / `export`）
+
+```bash
+defilade action=export target=D:/share/my-kb      # 别人：导出成可分发目录
+defilade action=import source=D:/share/my-kb label="某某的库"   # 你：导入
+```
+
+来源支持目录、`.zip`、单个 `.md`，落在 `<知识库>/imports/<名称>-<hash8>/`，带 `manifest.json`（每个文件的 sha256/行数）与 `.readonly` 标记。单库上限 200 个文件 / 50 MB。**导入不改写本机册子一个字节**。
+
+### 4. 整合（`integrate`）
+
+```bash
+defilade action=integrate                      # 只出报告
+defilade action=integrate confirm=true picks=[cluster-1,cluster-2]   # 执行选中的簇
+```
+
+报告按「标题相似 0.6 + 内容 2-gram 相似 0.4」把导入册与本机册配对（阈值 0.25），每簇给：
+
+- `overlap` 与导入册重复的条目数
+- `appendCount` 本机没有、可并入的条目数
+- `conflictCount` 命中「已被本库修正的结论」的条目数（**只列不写**）
+- 建议动作 `append` / `conflict` / `skip`
+
+执行时：有同主题本机册就追加到 `## 并入 · 日期 · 来源 xxx`；没有就新建一册承接（编号取最大 +1）。改前备份到 `.defilade-backups/integrate-<时间戳>/`。
+
+### 隔离保证
+
+| 位置 | 谁能写 |
+|---|---|
+| `<知识库>/*.md` | 只有本机（整合、经验并入、修复方案） |
+| `<知识库>/imports/**` | 只有 `import` 写入一次，之后只读 |
+| `<知识库>/.defilade-backups/` | 每次改动前自动备份，含 `undo-`、`integrate-` 两类 |
+
 ## 已知边界
 
 - 开关只改「这一会话」的激活，不改 profile 清单、不写 BOM。

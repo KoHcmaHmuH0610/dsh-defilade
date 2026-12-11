@@ -1,7 +1,7 @@
 {
   "name": "dsh-defilade",
-  "version": "0.1.0",
-  "description": "Session-scoped Defilade console: a sidebar panel, a composer toggle, and a knowledge-base tool that stays inert until a session switches it on.",
+  "version": "0.2.0",
+  "description": "Session-scoped Defilade console: sidebar panel, composer toggle, and a knowledge-base tool that detects or creates a local library, imports other people's libraries into an isolated folder, and integrates them only after you confirm each cluster.",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -16,7 +16,9 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "docs/"
   ],
   "dsh": {
     "bundle": {
@@ -34,7 +36,17 @@
     "deepseek-harness",
     "dsh",
     "defilade",
-    "plugin"
+    "plugin",
+    "knowledge-base",
+    "markdown"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KoHcmaHmuH0610/dsh-defilade.git"
+  },
+  "homepage": "https://github.com/KoHcmaHmuH0610/dsh-defilade#readme",
+  "bugs": {
+    "url": "https://github.com/KoHcmaHmuH0610/dsh-defilade/issues"
+  },
   "license": "MIT"
 }

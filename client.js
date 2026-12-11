@@ -61,6 +61,21 @@ window.__ModuleLoader__.load({
         promote: 'Make a book',
         sync: 'Integrate and update book',
         prune: 'Prune stale lines',
+        library: 'Knowledge base',
+        scan: 'Scan this machine',
+        createLibrary: 'New library',
+        importLibrary: 'Import a library',
+        exportLibrary: 'Export',
+        integrate: 'Integrate',
+        imports: 'imported',
+        emptyLibrary: 'No knowledge base yet',
+        emptyLibraryHint: 'Scan this machine for existing Markdown notes, or start an empty library. Every device keeps its own library.',
+        overlap: 'shared',
+        conflicts: 'conflicts',
+        applyTitle: 'Integration report',
+        applyPicked: 'Apply selected',
+        noImports: 'Nothing imported yet',
+        adoptThis: 'Adopt',
         promoteUndo: 'Undo',
         promoteDone: 'New book',
         latestProgress: 'Latest progress',
@@ -132,6 +147,21 @@ window.__ModuleLoader__.load({
         promote: '生成册子',
         sync: '整合并更新册子',
         prune: '整理过期条目',
+        library: '知识库',
+        scan: '扫描本机',
+        createLibrary: '新建知识库',
+        importLibrary: '导入他人知识库',
+        exportLibrary: '导出',
+        integrate: '整合',
+        imports: '导入库',
+        emptyLibrary: '本机还没有知识库',
+        emptyLibraryHint: '先扫描本机已有笔记，或直接新建一个空库。每台设备各自一套，互不相通。',
+        overlap: '重叠',
+        conflicts: '冲突',
+        applyTitle: '整合报告',
+        applyPicked: '执行选中',
+        noImports: '还没有导入别人的库',
+        adoptThis: '采用',
         promoteUndo: '撤销生成',
         promoteDone: '新册子',
         latestProgress: '最新进度',
@@ -510,6 +540,239 @@ window.__ModuleLoader__.load({
                 ),
               ),
             ),
+          )
+        }
+
+        function LibraryCard(props) {
+          const data = props.data
+          const knowledgeBase = (data && data.knowledgeBase) || null
+          const imports = knowledgeBase && Array.isArray(knowledgeBase.imports) ? knowledgeBase.imports : []
+          const listed = knowledgeBase && Array.isArray(knowledgeBase.books) ? knowledgeBase.books.filter(book => !book.index) : []
+          const empty = !knowledgeBase || !knowledgeBase.exists || (knowledgeBase.empty === true && !imports.length)
+          const [busy, setBusy] = React.useState(false)
+          const [error, setError] = React.useState(null)
+          const [note, setNote] = React.useState(null)
+          const [scan, setScan] = React.useState(null)
+          const [showImport, setShowImport] = React.useState(false)
+          const [newPath, setNewPath] = React.useState('')
+          const [source, setSource] = React.useState('')
+          const [label, setLabel] = React.useState('')
+          const [exportTo, setExportTo] = React.useState('')
+          const [report, setReport] = React.useState(null)
+          const [picked, setPicked] = React.useState({})
+
+          const run = async task => {
+            setBusy(true)
+            setError(null)
+            try {
+              await task()
+            } catch (failure) {
+              setError(String((failure && failure.message) || failure))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const detect = () =>
+            run(async () => {
+              const outcome = await post('/detect', { root: newPath || '' })
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'scan failed')
+              setScan(outcome)
+            })
+
+          const bootstrap = mode =>
+            run(async () => {
+              const outcome = await post('/bootstrap', { path: newPath || '', mode })
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'bootstrap failed')
+              setNote(`知识库就绪：${outcome.path}（${outcome.books} 册）`)
+              setScan(null)
+              props.reload()
+            })
+
+          const importOne = () =>
+            run(async () => {
+              const outcome = await post('/import', { source, label })
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'import failed')
+              setNote(`已导入：${outcome.label}（${outcome.books} 个文件 · ${outcome.lines} 行）`)
+              setSource('')
+              setLabel('')
+              props.reload()
+            })
+
+          const openReport = () =>
+            run(async () => {
+              const outcome = await post('/integrate', {})
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'integrate failed')
+              setReport(outcome)
+              setPicked({})
+            })
+
+          const exportOne = () =>
+            run(async () => {
+              const outcome = await post('/export', { target: exportTo })
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'export failed')
+              setNote(`已导出到：${outcome.path}（${outcome.books} 册）`)
+              setExportTo('')
+            })
+
+          const applyPicks = () =>
+            run(async () => {
+              const ids = Object.keys(picked).filter(key => picked[key])
+              if (!ids.length) throw new Error('没有勾选任何一项')
+              const outcome = await post('/integrate/apply', { picks: ids })
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'apply failed')
+              setReport(null)
+              setNote(`整合完成：${outcome.applied.length} 册${outcome.backup ? ' · 已备份' : ''}`)
+              props.reload()
+            })
+
+          const clusters = report && Array.isArray(report.clusters) ? report.clusters : []
+          const pickedCount = Object.keys(picked).filter(key => picked[key]).length
+
+          return h(
+            'div',
+            { className: 'dfl-card' },
+            h(
+              'div',
+              { className: 'dfl-card-head' },
+              h('h2', null, t('library')),
+              h(
+                'div',
+                { className: 'dfl-card-head-actions' },
+                h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: detect }, t('scan')),
+                h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => bootstrap('new') }, t('createLibrary')),
+                h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => setShowImport(value => !value) }, t('importLibrary')),
+                imports.length
+                  ? h('button', { type: 'button', className: 'dfl-btn is-primary', disabled: busy, onClick: openReport }, t('integrate'))
+                  : null,
+              ),
+            ),
+            h(
+              'div',
+              { className: 'dfl-kv' },
+              h('span', null, t('path') + '：', h('b', { className: 'dfl-mono' }, knowledgeBase ? knowledgeBase.path : '—')),
+              h('span', null, t('books') + '：', h('b', null, String(listed.length))),
+              h('span', null, t('imports') + '：', h('b', null, String(imports.length))),
+              empty ? h('span', { className: 'dfl-pill is-warn' }, t('emptyLibrary')) : null,
+            ),
+            empty ? h('p', { className: 'dfl-hint' }, t('emptyLibraryHint')) : null,
+            h('input', {
+              className: 'dfl-input',
+              placeholder: '知识库路径（可留空：新建时用默认位置，扫描时用当前目录）',
+              value: newPath,
+              onChange: event => setNewPath(event.target.value),
+            }),
+            showImport
+              ? h(
+                  'div',
+                  { className: 'dfl-row' },
+                  h('input', { className: 'dfl-input', placeholder: '来源：目录 / .zip / 单个 .md 的路径', value: source, onChange: event => setSource(event.target.value) }),
+                  h('input', { className: 'dfl-input', placeholder: '显示名（可留空）', value: label, onChange: event => setLabel(event.target.value) }),
+                  h('button', { type: 'button', className: 'dfl-btn is-primary', disabled: busy, onClick: importOne }, t('importLibrary')),
+                )
+              : null,
+            showImport
+              ? h(
+                  'div',
+                  { className: 'dfl-row' },
+                  h('input', { className: 'dfl-input', placeholder: '导出到哪个目录（给别人用）', value: exportTo, onChange: event => setExportTo(event.target.value) }),
+                  h('button', { type: 'button', className: 'dfl-btn', disabled: busy || !exportTo.trim(), onClick: exportOne }, t('exportLibrary')),
+                )
+              : null,
+            imports.length
+              ? imports.map(entry =>
+                  h(
+                    'div',
+                    { className: 'dfl-row', key: entry.slug },
+                    h('span', { className: 'dfl-name', title: entry.path }, entry.label),
+                    h('span', { className: 'dfl-pill' }, `${entry.books} 册`),
+                    h('span', { className: 'dfl-pill' }, entry.importedAt ? formatTime(entry.importedAt) : '—'),
+                    h('span', { className: 'dfl-pill is-on' }, '只读'),
+                  ),
+                )
+              : h('p', { className: 'dfl-hint' }, t('noImports')),
+            scan
+              ? h(
+                  'div',
+                  null,
+                  h('p', { className: 'dfl-hint' }, `扫描 ${scan.scanned} 个目录，命中 ${scan.results.length} 处`),
+                  scan.results.length
+                    ? scan.results.map(item =>
+                        h(
+                          'div',
+                          { className: 'dfl-row', key: item.path },
+                          h('span', { className: 'dfl-pill is-on' }, String(item.score)),
+                          h('span', { className: 'dfl-name', title: item.path }, item.path),
+                          h('span', { className: 'dfl-pill' }, `${item.books} 册 · ${item.lines} 行`),
+                          h('span', { className: 'dfl-pill' }, item.kind),
+                          h('button', { type: 'button', className: 'dfl-ghost', disabled: busy, onClick: () => bootstrap('adopt', item.path) }, t('adoptThis')),
+                        ),
+                      )
+                    : h('p', { className: 'dfl-empty' }, '没有发现 Markdown 知识集群'),
+                )
+              : null,
+            note ? h('p', { className: 'dfl-hint' }, note) : null,
+            error ? h('p', { className: 'dfl-empty dfl-error' }, error) : null,
+            report
+              ? h(
+                  'div',
+                  { className: 'dfl-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('applyTitle') },
+                  h(
+                    'div',
+                    { className: 'dfl-modal-card' },
+                    h(
+                      'div',
+                      { className: 'dfl-modal-head' },
+                      h('h3', null, t('applyTitle')),
+                      h('span', { className: 'dfl-pill' }, `${clusters.length} 簇`),
+                    ),
+                    clusters.length
+                      ? clusters.map(cluster =>
+                          h(
+                            'label',
+                            { className: 'dfl-plan-row', key: cluster.id },
+                            h('input', {
+                              type: 'checkbox',
+                              checked: Boolean(picked[cluster.id]),
+                              disabled: busy || cluster.action === 'skip',
+                              onChange: event => setPicked(current => ({ ...current, [cluster.id]: event.target.checked })),
+                            }),
+                            h(
+                              'div',
+                              { className: 'dfl-plan-main' },
+                              h('span', { className: 'dfl-plan-file', title: cluster.local || '' }, `${cluster.title}${cluster.local ? ` ← ${cluster.local}` : '（仅他人库）'}`),
+                              h(
+                                'span',
+                                { className: 'dfl-plan-detail' },
+                                `${t('overlap')} ${cluster.overlap} · 可并入 ${cluster.appendCount} · ${t('conflicts')} ${cluster.conflictCount}`,
+                              ),
+                              h(
+                                'span',
+                                { className: 'dfl-plan-detail' },
+                                (cluster.imports || []).map(item => `${item.label}/${item.file} (${item.similarity})`).join('、'),
+                              ),
+                              cluster.conflicts && cluster.conflicts.length
+                                ? h(
+                                    'ol',
+                                    { className: 'dfl-plan-steps' },
+                                    cluster.conflicts.slice(0, 3).map((item, index) => h('li', { key: 'conflict-' + index }, `${item.reason}｜${item.line.slice(0, 60)}`)),
+                                  )
+                                : null,
+                            ),
+                            h('span', { className: 'dfl-pill' + (cluster.action === 'conflict' ? ' is-warn' : cluster.action === 'append' ? ' is-on' : '') }, cluster.action),
+                          ),
+                        )
+                      : h('p', { className: 'dfl-empty' }, report.note || t('noImports')),
+                    h(
+                      'div',
+                      { className: 'dfl-modal-foot' },
+                      h('span', { className: 'dfl-hint' }, `已选 ${pickedCount} / ${clusters.length}`),
+                      h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => setReport(null) }, t('cancel')),
+                      h('button', { type: 'button', className: 'dfl-btn is-primary', disabled: busy || !pickedCount, onClick: applyPicks }, t('applyPicked')),
+                    ),
+                  ),
+                )
+              : null,
           )
         }
 
@@ -927,6 +1190,7 @@ window.__ModuleLoader__.load({
               ),
               state.error ? h('p', { className: 'dfl-empty dfl-error' }, t('failed') + state.error) : null,
               !data && state.loading ? h('p', { className: 'dfl-empty' }, t('loading')) : null,
+              h(LibraryCard, { data, reload }),
               h(
                 'div',
                 { className: 'dfl-card' },

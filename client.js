@@ -276,6 +276,7 @@ window.__ModuleLoader__.load({
       '.dfl-plan-value{flex:0 0 auto;width:230px}',
       '.dfl-modal-foot{align-items:center;display:flex;gap:8px;justify-content:flex-end;padding-top:6px}',
       '.dfl-modal-foot .dfl-hint{margin-right:auto}',
+      // Click feedback lives in useClickFlash (Web Animations API); nothing to keep in CSS.
     ].join('\n')
 
     /* ---------------------------------------------------------------- store */
@@ -441,6 +442,8 @@ window.__ModuleLoader__.load({
 
         function ToggleRow(props) {
           const state = useStore()
+          const dockRef = React.useRef(null)
+          useClickFlash(dockRef)
           const sessionId = (props && (props.sessionId || (props.session && props.session.id))) || null
           React.useEffect(() => {
             if (sessionId) store.load(sessionId)
@@ -449,7 +452,7 @@ window.__ModuleLoader__.load({
           const on = isSessionOn(state.data, sessionId)
           return h(
             'div',
-            { className: 'dfl-dock' },
+            { className: 'dfl-dock', ref: dockRef },
             h('style', null, CSS),
             h(
               'button',
@@ -814,6 +817,7 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'dfl-card-head-actions' },
+                h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => props.reload() }, t('refresh')),
                 h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: detect }, t('scan')),
                 h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => bootstrap('new') }, t('createLibrary')),
                 h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => setShowImport(value => !value) }, t('importLibrary')),
@@ -860,7 +864,9 @@ window.__ModuleLoader__.load({
                     'div',
                     { className: 'dfl-row', key: entry.slug },
                     h('span', { className: 'dfl-name', title: entry.path }, entry.label),
-                    h('span', { className: 'dfl-pill' }, `${entry.books} 册`),
+                    entry.nested
+                      ? h('span', { className: 'dfl-pill is-warn', title: '顶层没有册子，整合读不到这些内容' }, `深层 ${entry.deepBooks} 个 .md`)
+                      : h('span', { className: 'dfl-pill' + (entry.empty ? ' is-warn' : '') }, entry.empty ? '空壳' : `${entry.books} 册`),
                     h('span', { className: 'dfl-pill' }, entry.importedAt ? formatTime(entry.importedAt) : '—'),
                     h('span', { className: 'dfl-pill is-on' }, '只读'),
                   ),
@@ -1337,8 +1343,46 @@ window.__ModuleLoader__.load({
 
         /* ------------------------------------------------------ sidebar page */
 
+        /**
+         * One flash per click on any button/switch inside the container.
+         * Uses the Web Animations API, so a React re-render that resets className
+         * cannot cut the animation short.
+         */
+        function useClickFlash(ref) {
+          React.useEffect(() => {
+            const node = ref.current
+            if (!node) return undefined
+            const fire = event => {
+              const origin = event.target
+              const button = origin && origin.closest ? origin.closest('button, [role="switch"]') : null
+              if (!button || !node.contains(button) || typeof button.animate !== 'function') return
+              const reduced = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+              const frames = reduced
+                ? [
+                    { outline: '2px solid rgba(240,194,90,.9)', outlineOffset: '1px' },
+                    { outline: '2px solid rgba(240,194,90,0)', outlineOffset: '1px' },
+                  ]
+                : [
+                    { boxShadow: '0 0 0 0 rgba(240,194,90,0)', filter: 'brightness(1)' },
+                    { boxShadow: '0 0 0 3px rgba(240,194,90,.85)', filter: 'brightness(1.16)' },
+                    { boxShadow: '0 0 0 0 rgba(240,194,90,0)', filter: 'brightness(1)' },
+                  ]
+              try {
+                button.animate(frames, { duration: reduced ? 600 : 460, easing: 'ease-out' })
+              } catch {
+                /* animation is a nicety, never a failure */
+              }
+            }
+            node.addEventListener('click', fire, true)
+            return () => node.removeEventListener('click', fire, true)
+            // No dependency array: the node can appear after the first render (dock toggle).
+          })
+        }
+
         function MainPage() {
           const state = useStore()
+          const pageRef = React.useRef(null)
+          useClickFlash(pageRef)
           React.useEffect(() => {
             store.load(null)
           }, [])
@@ -1352,7 +1396,7 @@ window.__ModuleLoader__.load({
 
           return h(
             'div',
-            { className: 'dfl-page' },
+            { className: 'dfl-page', ref: pageRef },
             h('style', null, CSS),
             h(
               'div',

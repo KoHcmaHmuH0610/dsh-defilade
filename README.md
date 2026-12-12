@@ -242,6 +242,11 @@ defilade action=import source=D:/share/my-kb label="某某的库"   # 你：导�
 
 来源支持目录、`.zip`、单个 `.md`，落在 `<知识库>/imports/<名称>-<hash8>/`，带 `manifest.json`（每个文件的 sha256/行数）与 `.readonly` 标记。单库上限 200 个文件 / 50 MB。**导入不改写本机册子一个字节**。
 
+每次刷新面板会顺手做一遍检查：
+
+- 目录里**一个文件都没有**的空壳 → 直接删除，记录写进 `imports/.cleanup.json`（含 slug、来源、删除时间、原因）
+- 顶层没有 `.md`、但子目录里有 → 不删，列表显示「深层 N 个 .md」（这类整包导入的目录整合读不到顶层，需要重新整理成扁平结构）
+
 ### 4. 整合（`integrate`）
 
 ```bash

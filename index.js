@@ -750,6 +750,92 @@ function expandArchive(archive, target) {
   return { ok: true }
 }
 
+/** Any .md anywhere under the directory? Empty shells left by a failed import have none. */
+function hasMarkdownFile(directory) {
+  let entries = []
+  try {
+    entries = readdirSync(directory, { withFileTypes: true, recursive: true })
+  } catch {
+    try {
+      entries = readdirSync(directory, { withFileTypes: true })
+    } catch {
+      return false
+    }
+  }
+  return entries.some(entry => entry.isFile() && /\.md$/i.test(entry.name))
+}
+
+/**
+ * Remove imported folders that hold no Markdown at all — they only clutter the list and
+ * can never take part in an integration. Every removal is logged to imports/.cleanup.json.
+ */
+function cleanEmptyImports(ctx) {
+  const root = importsDirectory(ctx)
+  if (!existsSync(root)) return { removed: [], checked: 0 }
+  let names = []
+  try {
+    names = readdirSync(root, { withFileTypes: true })
+  } catch {
+    return { removed: [], checked: 0, error: 'no-access' }
+  }
+  const removed = []
+  let checked = 0
+  for (const entry of names) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    checked += 1
+    const path = join(root, entry.name)
+    if (hasMarkdownFile(path)) continue
+    let manifest = null
+    try {
+      manifest = JSON.parse(readFileSync(join(path, 'manifest.json'), 'utf8'))
+    } catch {
+      manifest = null
+    }
+    const record = {
+      slug: entry.name,
+      label: (manifest && manifest.label) || entry.name,
+      source: (manifest && manifest.source) || null,
+      declaredBooks: manifest ? manifest.books : null,
+      removedAt: new Date().toISOString(),
+      reason: '目录内没有任何 .md 文件',
+    }
+    try {
+      rmSync(path, { recursive: true, force: true })
+      removed.push(record)
+    } catch (error) {
+      removed.push({ ...record, reason: `删除失败：${String((error && error.message) || error)}`, failed: true })
+    }
+  }
+  if (removed.length) {
+    const logFile = join(root, '.cleanup.json')
+    let log = []
+    try {
+      log = JSON.parse(readFileSync(logFile, 'utf8'))
+      if (!Array.isArray(log)) log = []
+    } catch {
+      log = []
+    }
+    log.push(...removed)
+    try {
+      writeFileSync(logFile, `${JSON.stringify(log.slice(-200), null, 2)}\n`, 'utf8')
+    } catch {
+      /* the cleanup itself already happened */
+    }
+  }
+  return { removed, checked }
+}
+
+/** Count .md files at any depth — used to tell "empty" from "only nested". */
+function countMarkdown(directory) {
+  let entries = []
+  try {
+    entries = readdirSync(directory, { withFileTypes: true, recursive: true })
+  } catch {
+    return 0
+  }
+  return entries.filter(entry => entry.isFile() && /\.md$/i.test(entry.name)).length
+}
+
 function listImports(ctx) {
   const root = importsDirectory(ctx)
   if (!existsSync(root)) return []
@@ -770,6 +856,7 @@ function listImports(ctx) {
       manifest = null
     }
     const books = scanBooks(path).filter(book => !book.index)
+    const deepBooks = books.length ? 0 : countMarkdown(path)
     items.push({
       slug: entry.name,
       path,
@@ -777,6 +864,9 @@ function listImports(ctx) {
       importedAt: (manifest && manifest.importedAt) || null,
       source: (manifest && manifest.source) || null,
       books: books.length,
+      deepBooks,
+      nested: deepBooks > 0,
+      empty: books.length === 0 && deepBooks === 0,
       lines: books.reduce((sum, book) => sum + book.lines, 0),
       readonly: existsSync(join(path, IMPORT_MARK)),
     })
@@ -3025,6 +3115,7 @@ function snapshot(ctx, sessionId) {
       books,
       missingVersion,
       library: readLibrary(knowledgeBase),
+      cleanup: cleanEmptyImports(ctx),
       imports: listImports(ctx),
       importsPath: importsDirectory(ctx),
       empty: books.filter(book => !book.index).length === 0,

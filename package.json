@@ -1,6 +1,6 @@
 {
   "name": "dsh-defilade",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Session-scoped Defilade console: sidebar panel, composer toggle, a self-updating knowledge-base tool (detect / bootstrap / import / integrate) and a ten-dimension audit whose fixes really rewrite files.",
   "type": "module",
   "exports": {

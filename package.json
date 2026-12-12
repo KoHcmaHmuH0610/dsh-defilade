@@ -1,7 +1,7 @@
 {
   "name": "dsh-defilade",
-  "version": "0.2.0",
-  "description": "Session-scoped Defilade console: sidebar panel, composer toggle, and a knowledge-base tool that detects or creates a local library, imports other people's libraries into an isolated folder, and integrates them only after you confirm each cluster.",
+  "version": "0.3.0",
+  "description": "Session-scoped Defilade console: sidebar panel, composer toggle, a self-updating knowledge-base tool (detect / bootstrap / import / integrate) and a ten-dimension audit whose fixes really rewrite files.",
   "type": "module",
   "exports": {
     ".": "./index.js",

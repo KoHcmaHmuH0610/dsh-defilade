@@ -102,16 +102,42 @@ Defilade 的 DSH 插件：**左侧栏入口** + **对话框上方开关**，并�
 - 整理存量：面板「整理过期条目」（`defilade action=prune`）扫描整册，给命中行加行尾 `⚠ 原因`，幂等（已标注的跳过），改前备份
 - 两条路径的标注都不会删原文，确认后人工删或改
 
-`fix` 方案里的「需人工确认」项已升级为**可执行的自动修复项**，勾选并二次确认后由插件自动处理（改前备份）：
+`fix` 方案里的项都**可执行**，勾选并二次确认后由插件真正改写文件（改前备份）。当前能自动修的：
 
-| 原问题 | 自动修复 |
+| 原问题（`audit` kind） | 自动修复（`fix` kind） |
 |---|---|
-| `broken-reference` | 在引用所在行尾加 HTML 注释 `<!-- 引用已失效：X.md -->`，正文与链接不动，体检不再重复报 |
-| `index-ghost` | 删除 README 里指向死链的整行 |
-| `unnumbered` | 重命名为 `NN-<原名>`（编号 = 当前最大 + 1） |
-| `thin` | 移入 `_archive/` |
+| `broken-link`：`[x](y.md)` 指向不存在的文件 | `fix-link`：按同名 / 同词干 / 标题匹配找到唯一候选，把链接改指过去 |
+| `section-ref`：`第N册 §X` 但第 N 册没有 §X | `fix-section-ref`：找到真正含 §X 的册，把册号改对（`第14册 §1` → `第2册 §1`） |
+| `title-number`：标题自称第 N 册，文件名是 M | `fix-title-number`：按文件名改标题尾部的册号 |
+| `fence-unbalanced`：``` 数量为奇数 | `fix-fence`：文件末尾补闭合围栏 |
+| `fence-quote`：代码块内混入 `> ` 引用行 | `fix-fence-quote`：把这些行移出围栏 |
+| `broken-reference`：正文提到不存在的 `NN-x.md` | `fix-reference`：行尾加 HTML 注释标注失效（不删原文） |
+| `index-ghost` / `unindexed`：索引块与实际目录不同步 | `rebuild-index`：按实际目录重写受管索引块 |
+| `missing-version` / `missing-updated` | `add-version` / `add-updated`：补元数据行 |
+| `unnumbered` | `renumber-file`：重命名为 `NN-<原名>`（默认不勾，需你确认） |
+| `thin` | `archive-thin`：移入 `_archive/`（默认不勾） |
+
+`duplicate-block`（跨册重复段落）与 `number-gap`（册号空洞）只列不自动改 —— 前者要人判断哪一份该留，后者要决定补号还是改引用。
 
 每条仍附 1)2)3) 的处理步骤，想自己动手就按步骤来。
+
+### 体检维度
+
+| 检查 | 级别 |
+|---|---|
+| 链接存在性（正文与索引块内的 `](x.md)`） | warn |
+| 跨册节号引用（`第N册 §X` 是否真在那一册） | warn |
+| 标题册号 vs 文件名 | warn |
+| 册号唯一性（排除 `NN-附-`） | warn |
+| 册号连续性（1..max 的空洞） | info |
+| 代码围栏配对、围栏内混入 `> ` 行 | warn / info |
+| 跨册 3 行段落重复 | warn |
+| 版本行、更新行、过短册、自我声明停用 | warn / info |
+| 索引块漏登 / 死链 | info / warn |
+| 落后全库最新进度（≥14 天） | info |
+
+标题、`> 版本`、`> 更新` 的提取全部**跳过代码围栏** —— 代码块里的 `# 注释` 不会再被当成册子标题。
+
 
 
 
@@ -157,6 +183,31 @@ dsh plugin --profile desktop add <本目录>
 | POST | `/defilade/api/workflows/remove` | `{id}` 退役到 `.trash/` |
 
 所有路由先过 `connection.requestRejection()`，未授权直接 403。
+
+## 更新
+
+面板顶部有一张「更新」卡：打开面板就查一次 GitHub 的 latest Release，与本地 `package.json` 的版本比对。
+
+| 动作 | 行为 |
+|---|---|
+| 检查更新 | `GET api.github.com/repos/<updateRepo>/releases/latest`；失败或限流时降级读 `raw.githubusercontent.com/<repo>/main/package.json`。结果缓存 10 分钟 |
+| 下载 | 优先 Release 资产 `dsh-defilade-<v>.tgz`，没有则用 `codeload.github.com/.../refs/tags/v<v>` 的 tar.gz。落到 `~/.dsh/defilade-plugin/updates/<v>/`，解包后校验：`package.json` 版本等于目标、`index.js`/`client.js`/`cordis.patch.yml` 齐全，缺一项即删目录报错 |
+| 安装 | 先把插件目录备份到 `~/.dsh/defilade-plugin/plugin-backups/plugin-<旧版>-<时间戳>/`（排除 `node_modules`、`.git`），再逐项替换文件。**需要二次确认** |
+| 回滚 | 用最近一次备份还原 |
+
+上限：包体积 5 MB，超时 20 s；全部走 https，仓库名限定 `owner/name`。
+
+**link 安装的保护**：如果插件是 `link:` 方式装进 profile（开发目录），安装会覆盖源码，因此默认拒绝 —— 要在 `config.json` 里显式写 `"allowDevOverwrite": true`，且 `git status` 必须干净，否则拒绝并列出未提交文件。
+
+配置项：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `updateRepo` | `KoHcmaHmuH0610/dsh-defilade` | 更新来源仓库 |
+| `updateAuto` | `true` | 打开面板时自动检查 |
+| `allowDevOverwrite` | `false` | link 安装是否允许被更新覆盖 |
+
+安装完成后：刷新页面加载新前端；host 半需要重载插件（或重启 DSH）才生效。
 
 ## 知识库从零开始：识别 / 生成 / 注入 / 整合
 
@@ -205,7 +256,12 @@ defilade action=integrate confirm=true picks=[cluster-1,cluster-2]   # 执行选
 - `conflictCount` 命中「已被本库修正的结论」的条目数（**只列不写**）
 - 建议动作 `append` / `conflict` / `skip`
 
-执行时：有同主题本机册就追加到 `## 并入 · 日期 · 来源 xxx`；没有就新建一册承接（编号取最大 +1）。改前备份到 `.defilade-backups/integrate-<时间戳>/`。
+执行时有两种模式：
+
+- **默认（只出报告）**：把涉及的源库整份归档到 `外部参考/<slug>/`，写一份 `_archive/integrate-<时间戳>/REPORT.md`，**不在知识库根目录生成任何新册**。报告按「建议并入的本地册 / 建议新建册 / 与你结论冲突 / 未产出条目的来册 / 原库索引」分节，供人或上层会话选择性融合。
+- **`merge: true`（整段并入）**：按 `##` 章节整体追加，不逐行摘录。写入前备份到 `.defilade-backups/integrate-<时间戳>/`。
+
+按章节切分是硬约束：一个块必须以原文的标题行开头，否则视为碎片，不写入。同一来源重复整合会被 `imports/.integrated.json` 记录，第二次只更新报告不重复追加。
 
 ### 隔离保证
 

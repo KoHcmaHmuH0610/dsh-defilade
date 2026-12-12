@@ -74,6 +74,20 @@ window.__ModuleLoader__.load({
         conflicts: 'conflicts',
         applyTitle: 'Integration report',
         applyPicked: 'Apply selected',
+        mergeIntoBooks: 'Also merge as whole sections',
+        update: 'Updates',
+        updateCheck: 'Check',
+        updateDownload: 'Download',
+        updateInstall: 'Install',
+        updateRollback: 'Roll back',
+        updateCurrent: 'current',
+        updateLatest: 'latest',
+        updateUpToDate: 'Already up to date',
+        updateAvailable: 'New version available',
+        updateChecking: 'Checking GitHub…',
+        updateRestart: 'Restart or reload the plugin for the host half to take effect; refresh this page for the UI.',
+        updateConfirmTitle: 'Install this update',
+        updateConfirmNote: 'The plugin directory is backed up first, then its files are replaced.',
         noImports: 'Nothing imported yet',
         adoptThis: 'Adopt',
         promoteUndo: 'Undo',
@@ -160,6 +174,20 @@ window.__ModuleLoader__.load({
         conflicts: '冲突',
         applyTitle: '整合报告',
         applyPicked: '执行选中',
+        mergeIntoBooks: '同时整段并入本机册',
+        update: '更新',
+        updateCheck: '检查更新',
+        updateDownload: '下载',
+        updateInstall: '安装',
+        updateRollback: '回滚',
+        updateCurrent: '当前',
+        updateLatest: '最新',
+        updateUpToDate: '已是最新',
+        updateAvailable: '有新版本',
+        updateChecking: '正在查询 GitHub…',
+        updateRestart: '刷新页面加载新前端；host 半需要重载插件或重启 DSH 才生效。',
+        updateConfirmTitle: '安装这个更新',
+        updateConfirmNote: '先备份插件目录，再替换其中的文件。',
         noImports: '还没有导入别人的库',
         adoptThis: '采用',
         promoteUndo: '撤销生成',
@@ -463,7 +491,8 @@ window.__ModuleLoader__.load({
             setError(null)
             try {
               const result = await post('/plan/apply', {
-                items: executable.map(item => ({ kind: item.kind, file: item.file, value: item.value })),
+                // Send the whole item: repairs need ref / target / section / number, not just kind+file+value.
+                items: executable.map(item => ({ ...item })),
               })
               props.onApplied(result)
             } catch (failure) {
@@ -543,6 +572,146 @@ window.__ModuleLoader__.load({
           )
         }
 
+        function UpdateCard(props) {
+          const [info, setInfo] = React.useState(null)
+          const [busy, setBusy] = React.useState(false)
+          const [error, setError] = React.useState(null)
+          const [note, setNote] = React.useState(null)
+          const [plan, setPlan] = React.useState(null)
+
+          const run = async task => {
+            setBusy(true)
+            setError(null)
+            try {
+              await task()
+            } catch (failure) {
+              setError(String((failure && failure.message) || failure))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const check = force =>
+            run(async () => {
+              const outcome = await fetch('/defilade/api/update/check' + (force ? '?force=1' : ''), {
+                credentials: 'same-origin',
+              }).then(response => response.json())
+              setInfo(outcome)
+              if (!outcome.ok) throw new Error(outcome.error || 'check failed')
+            })
+
+          React.useEffect(() => {
+            check(false)
+          }, [])
+
+          const download = () =>
+            run(async () => {
+              const outcome = await post('/update/download', { version: info.latest })
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'download failed')
+              setNote(`已下载 v${outcome.version} → ${outcome.path}（${outcome.source}）`)
+              await check(true)
+            })
+
+          const askApply = () =>
+            run(async () => {
+              const outcome = await post('/update/apply', { version: info.latest, confirm: false })
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'apply failed')
+              setPlan(outcome)
+            })
+
+          const doApply = () =>
+            run(async () => {
+              const outcome = await post('/update/apply', { version: info.latest, confirm: true })
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'apply failed')
+              setPlan(null)
+              setNote(`已安装 v${outcome.version}，备份在 ${outcome.backup}。${t('updateRestart')}`)
+              await check(true)
+            })
+
+          const rollback = () =>
+            run(async () => {
+              const outcome = await post('/update/rollback', {})
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'rollback failed')
+              setNote(`已回滚到 v${outcome.version}。${t('updateRestart')}`)
+              await check(true)
+            })
+
+          const current = info && info.current ? info.current : '—'
+          const latest = info && info.latest ? info.latest : '—'
+          const downloaded = info && Array.isArray(info.pending) ? info.pending : []
+          const canDownload = Boolean(info && info.hasUpdate && !downloaded.includes(info.latest))
+          const canInstall = Boolean(info && info.hasUpdate && downloaded.includes(info.latest))
+          const canRollback = Boolean(info && info.installed)
+          const badge = !info
+            ? null
+            : info.hasUpdate
+              ? h('span', { className: 'dfl-pill is-warn' }, t('updateAvailable'))
+              : h('span', { className: 'dfl-pill is-on' }, t('updateUpToDate'))
+
+          return h(
+            'div',
+            { className: 'dfl-card' },
+            h(
+              'div',
+              { className: 'dfl-card-head' },
+              h('h2', null, t('update')),
+              h(
+                'div',
+                { className: 'dfl-card-head-actions' },
+                badge,
+                h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => check(true) }, t('updateCheck')),
+                canDownload
+                  ? h('button', { type: 'button', className: 'dfl-btn is-primary', disabled: busy, onClick: download }, t('updateDownload'))
+                  : null,
+                canInstall
+                  ? h('button', { type: 'button', className: 'dfl-btn is-primary', disabled: busy, onClick: askApply }, t('updateInstall'))
+                  : null,
+                canRollback ? h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: rollback }, t('updateRollback')) : null,
+              ),
+            ),
+            h(
+              'div',
+              { className: 'dfl-kv' },
+              h('span', null, t('updateCurrent') + '：', h('b', { className: 'dfl-mono' }, 'v' + current)),
+              h('span', null, t('updateLatest') + '：', h('b', { className: 'dfl-mono' }, 'v' + latest)),
+              info && info.source ? h('span', { className: 'dfl-pill' }, info.source) : null,
+              downloaded.length ? h('span', { className: 'dfl-pill is-on' }, `已下载 ${downloaded.join('、')}`) : null,
+            ),
+            info && info.hasUpdate && info.notes ? h('p', { className: 'dfl-hint' }, info.notes.split('\n').slice(0, 3).join(' ')) : null,
+            busy ? h('p', { className: 'dfl-hint' }, t('updateChecking')) : null,
+            note ? h('p', { className: 'dfl-hint' }, note) : null,
+            error ? h('p', { className: 'dfl-empty dfl-error' }, error) : null,
+            plan
+              ? h(
+                  'div',
+                  { className: 'dfl-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('updateConfirmTitle') },
+                  h(
+                    'div',
+                    { className: 'dfl-modal-card' },
+                    h('div', { className: 'dfl-modal-head' }, h('h3', null, t('updateConfirmTitle')), h('span', { className: 'dfl-pill' }, 'v' + plan.version)),
+                    h('p', { className: 'dfl-hint' }, t('updateConfirmNote')),
+                    h('p', { className: 'dfl-hint' }, '目录：' + plan.directory),
+                    h('p', { className: 'dfl-hint' }, plan.willOverwrite),
+                    plan.gitDirty && plan.gitDirty.length
+                      ? h('p', { className: 'dfl-empty dfl-error' }, `未提交改动：${plan.gitDirty.slice(0, 5).join(' / ')}`)
+                      : null,
+                    plan.blocker ? h('p', { className: 'dfl-empty dfl-error' }, plan.blocker) : null,
+                    h(
+                      'div',
+                      { className: 'dfl-modal-foot' },
+                      h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => setPlan(null) }, t('planCancel')),
+                      h(
+                        'button',
+                        { type: 'button', className: 'dfl-btn is-primary', disabled: busy || Boolean(plan.blocker), onClick: doApply },
+                        t('updateInstall'),
+                      ),
+                    ),
+                  ),
+                )
+              : null,
+          )
+        }
+
         function LibraryCard(props) {
           const data = props.data
           const knowledgeBase = (data && data.knowledgeBase) || null
@@ -560,6 +729,7 @@ window.__ModuleLoader__.load({
           const [exportTo, setExportTo] = React.useState('')
           const [report, setReport] = React.useState(null)
           const [picked, setPicked] = React.useState({})
+          const [mergeBooks, setMergeBooks] = React.useState(false)
 
           const run = async task => {
             setBusy(true)
@@ -619,10 +789,15 @@ window.__ModuleLoader__.load({
             run(async () => {
               const ids = Object.keys(picked).filter(key => picked[key])
               if (!ids.length) throw new Error('没有勾选任何一项')
-              const outcome = await post('/integrate/apply', { picks: ids })
+              const outcome = await post('/integrate/apply', { picks: ids, merge: mergeBooks })
               if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'apply failed')
               setReport(null)
-              setNote(`整合完成：${outcome.applied.length} 册${outcome.backup ? ' · 已备份' : ''}`)
+              const merged = Array.isArray(outcome.merged) ? outcome.merged.length : 0
+              setNote(
+                mergeBooks
+                  ? `已并入 ${merged} 册 · 报告：${outcome.report}`
+                  : `报告已生成（未改任何本机册）：${outcome.report}`,
+              )
               props.reload()
             })
 
@@ -767,7 +942,18 @@ window.__ModuleLoader__.load({
                       'div',
                       { className: 'dfl-modal-foot' },
                       h('span', { className: 'dfl-hint' }, `已选 ${pickedCount} / ${clusters.length}`),
-                      h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => setReport(null) }, t('cancel')),
+                      h(
+                        'label',
+                        { className: 'dfl-hint' },
+                        h('input', {
+                          type: 'checkbox',
+                          checked: mergeBooks,
+                          disabled: busy,
+                          onChange: event => setMergeBooks(event.target.checked),
+                        }),
+                        ' ' + t('mergeIntoBooks'),
+                      ),
+                      h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => setReport(null) }, t('planCancel')),
                       h('button', { type: 'button', className: 'dfl-btn is-primary', disabled: busy || !pickedCount, onClick: applyPicks }, t('applyPicked')),
                     ),
                   ),
@@ -1190,6 +1376,7 @@ window.__ModuleLoader__.load({
               ),
               state.error ? h('p', { className: 'dfl-empty dfl-error' }, t('failed') + state.error) : null,
               !data && state.loading ? h('p', { className: 'dfl-empty' }, t('loading')) : null,
+              h(UpdateCard, { reload }),
               h(LibraryCard, { data, reload }),
               h(
                 'div',

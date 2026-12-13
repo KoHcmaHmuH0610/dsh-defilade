@@ -25,6 +25,16 @@ import {
 } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  applyLessons,
+  auditConnections,
+  extractLessons,
+  listConversations,
+  migrateSessionExperience,
+  planLessons,
+  pruneStaleSessions,
+  readTranscripts,
+} from './lessons.js'
 import { homedir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -64,6 +74,21 @@ function readConfig() {
     return parsed && typeof parsed === 'object' ? parsed : {}
   } catch {
     return {}
+  }
+}
+
+/** Merge a patch into the state file and drop the in-memory cache. */
+function persistState(patch) {
+  const file = stateFile()
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    const next = { ...currentState(), ...(patch || {}) }
+    writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+    cache = null
+    cacheStamp = -1
+    return { ok: true }
+  } catch (failure) {
+    return { ok: false, detail: String((failure && failure.message) || failure) }
   }
 }
 
@@ -2637,462 +2662,136 @@ function removeWorkflow(ctx, id) {
   return { ok: true, id: clean, retiredTo: destination }
 }
 
-/* --------------------------------------------------------- session digest */
 
-function liveSession(ctx, sessionId) {
-  try {
-    const sessions = ctx.get('sessions')
-    if (!sessions || typeof sessions.get !== 'function') return null
-    return sessions.get(sessionId) || null
-  } catch {
-    return null
-  }
-}
+/* --------------------------------------------------------- lesson pipeline */
 
-function sessionLines(ctx, sessionId) {
-  const session = liveSession(ctx, sessionId)
-  if (!session) return null
-  let messages = []
-  try {
-    messages = session.deriveMessages() || []
-  } catch {
-    messages = []
-  }
-  const lines = []
-  for (const message of messages.slice(-MAX_DIGEST_MESSAGES)) {
-    const role = message && message.role
-    if (role !== 'user' && role !== 'assistant') continue
-    const blocks = Array.isArray(message.content) ? message.content : Array.isArray(message.blocks) ? message.blocks : []
-    for (const block of blocks) {
-      if (!block) continue
-      if (block.type === 'text' && typeof block.text === 'string') {
-        for (const line of block.text.split(/\r?\n/)) {
-          const trimmed = line.trim()
-          if (trimmed) lines.push({ role, text: trimmed })
-        }
-      } else if (block.type === 'tool-call' && typeof block.name === 'string') {
-        lines.push({ role: 'tool', text: `[tool:${block.name}]` })
-      }
+/** Books with their body and `##` sections — what the routing planner needs. */
+function richBooks(directory) {
+  return scanBooks(directory).map(book => {
+    const path = join(directory, book.file)
+    let body = ''
+    try {
+      body = readFileSync(path, 'utf8')
+    } catch {
+      body = ''
     }
-  }
-  return lines
-}
-
-function buildDigest(ctx, sessionId) {
-  const lines = sessionLines(ctx, sessionId)
-  if (!lines) {
-    return { ok: false, reason: 'session-not-live', text: '这个会话当前不在运行，读不到历史消息。', hits: 0 }
-  }
-  const hits = []
-  const seen = new Set()
-  let chars = 0
-  for (const line of lines) {
-    if (line.role === 'tool') continue
-    if (line.text.length < 12) continue
-    if (!DEFILADE_KEYWORDS.test(line.text)) continue
-    if (seen.has(line.text)) continue
-    seen.add(line.text)
-    hits.push(line)
-    chars += line.text.length
-    if (hits.length >= MAX_DIGEST_HITS || chars > MAX_DIGEST_CHARS) break
-  }
-  return { ok: true, sessionId, hits, chars, messageCount: lines.length }
-}
-
-function digestMarkdown(digest) {
-  const header = [
-    `# 会话经验草稿 · ${digest.sessionId}`,
-    '',
-    `> 生成 ${new Date().toISOString()} ｜ 来源会话：${digest.sessionId} ｜ 扫描 ${digest.messageCount} 行 ｜ 命中 ${digest.hits.length} 行`,
-    '> 这是草稿：不改 01–11 册。确认后再并入项目线册子（编号 12+）。',
-    '',
-    '## 命中片段',
-    '',
-  ]
-  const body = digest.hits.map(hit => `- [${hit.role}] ${hit.text}`)
-  return header.concat(body, ['']).join('\n')
-}
-
-function writeDigest(ctx, sessionId) {
-  const digest = buildDigest(ctx, sessionId)
-  if (!digest.ok) return digest
-  const directory = digestDirectory(ctx)
-  mkdirSync(directory, { recursive: true })
-  const short = String(sessionId).replace(/^session-/, '').slice(0, 8) || 'session'
-  const file = join(directory, `${today()}-${short}.md`)
-  const markdown = digestMarkdown(digest)
-  writeFileSync(file, markdown, 'utf8')
-  return { ok: true, file, directory, hits: digest.hits.length, chars: markdown.length, sessionId }
-}
-
-function listDigests(ctx) {
-  const directory = digestDirectory(ctx)
-  if (!existsSync(directory)) return []
-  try {
-    return readdirSync(directory)
-      .filter(name => name.endsWith('.md'))
-      .map(name => {
-        const file = join(directory, name)
-        let info = null
-        try {
-          info = statSync(file)
-        } catch {
-          info = null
-        }
-        return { name, file, bytes: info ? info.size : 0, updated: info ? info.mtime.toISOString() : null }
-      })
-      .sort((a, b) => String(b.name).localeCompare(String(a.name)))
-  } catch {
-    return []
-  }
-}
-
-/* ------------------------------------------------------ digest promotion */
-
-function safeTitle(text) {
-  return String(text || '')
-    .replace(/[\\/:*?"<>|]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 40)
-}
-
-function nextBookNumber(directory) {
-  const numbers = scanBooks(directory)
-    .filter(book => !book.index && book.number !== null)
-    .map(book => book.number)
-  return (numbers.length ? Math.max(...numbers) : 0) + 1
-}
-
-/** The library keeps exactly one conversation-experience book. */
-function findExperienceBook(directory) {
-  return scanBooks(directory).find(book => !book.index && /会话经验/.test(book.file)) || null
-}
-
-/**
- * The experience book is split by one cutoff marker: everything above is the
- * legacy generation (kept for the record, no longer in force), everything below
- * is the current generation written after the plugin/knowledge-base upgrade.
- */
-const CUTOFF_RE = /<!--\s*defilade:experience:cutoff\s+(\S+)\s*-->/
-
-function splitExperience(text) {
-  const match = CUTOFF_RE.exec(text)
-  if (!match) return { legacy: text, fresh: '', cutoff: null, head: text }
-  const markerEnd = match.index + match[0].length
-  return {
-    legacy: text.slice(0, match.index),
-    fresh: text.slice(markerEnd),
-    cutoff: match[1],
-    head: text.slice(0, markerEnd),
-  }
-}
-
-function cutoffStamp() {
-  return new Date().toISOString()
-}
-
-function cutoffLabel(stamp) {
-  return String(stamp).replace('T', ' ').replace(/\.\d+Z$/, '').slice(0, 16)
-}
-
-function draftEntries(text) {
-  return text.split(/\r?\n/).filter(line => /^-\s*\[[a-z]+\]/.test(line))
-}
-
-function entryKey(line) {
-  return line
-    .replace(/^-\s*\[[a-z]+\]\s*/, '')
-    .replace(/\s*⚠[^\n]*$/, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 160)
-}
-
-/** Conclusions the library itself has already corrected; drafts repeating them get flagged. */
-const SUPERSEDED_CLAIMS = [
-  { pattern: /source_code[^\n]{0,24}(恒空|为空|返回空|null)/i, note: '有源工程后不再用 source_code 反推（12 册 §10）' },
-  { pattern: /(必须|只能|唯一)[^\n]{0,14}(patch|改)[^\n]{0,10}(字节码|\.gdc)/i, note: '改数值不再必须 patch 字节码，改源码重导出即可（12 册 §10）' },
-  { pattern: /resource_path[^\n]{0,20}(恒空|为空|不可用)/i, note: '重建工程的 .gd 有真实路径，只有发行版 .gdc 才空（12 册 §10）' },
-  { pattern: /scripts\/world\/map_gen\.gd/, note: '重建工程里 map_gen.gd 在 scripts/misc/（12 册 §10）' },
-  { pattern: /override\.cfg[^\n]{0,36}(注入\s*autoload|可用|生效)/i, note: '本项目禁用 override.cfg，注入 autoload 实测无效（README 硬事实 3）' },
-  { pattern: /(扫描|dump)[^\n]{0,16}(反射|get_script_method_list)/i, note: '有源码后应以 src_scripts_index.tsv 为准，不再靠反射猜签名（01 册铁律 2）' },
-]
-
-/** The version this library is written against, read from the current books. */
-function libraryTargetVersion(directory) {
-  for (const name of ['01-手册.md', 'README.md']) {
-    const file = join(directory, name)
-    if (!existsSync(file)) continue
-    const text = readFileSync(file, 'utf8').slice(0, 6000)
-    const gameLine = /目标游戏[^\n]{0,80}?v?(\d+\.\d+\.\d+)/.exec(text)
-    if (gameLine) return gameLine[1]
-    const any = /v(\d+\.\d+\.\d+)/.exec(text)
-    if (any) return any[1]
-  }
-  return ''
-}
-
-/**
- * Compare new draft lines against the library before they are written:
- * dead references, claims the library already corrected, and versions older than the target.
- */
-function reviewEntries(directory, entries) {
-  const target = libraryTargetVersion(directory)
-  const clean = []
-  const flagged = []
-  const seen = new Set()
-  for (const line of entries) {
-    const key = entryKey(line)
-    if (!key || seen.has(key)) continue
-    seen.add(key)
-    const references = new Set(key.match(/(?<![\d-])\d{2}-[^\s`|，、（）()"']+\.md/g) || [])
-    const missing = [...references].filter(reference => !existsSync(join(directory, reference)))
-    if (missing.length) {
-      flagged.push({ line, reason: `引用的文件已不存在：${missing.join('、')}（可能已归档或改名）` })
-      continue
-    }
-    const superseded = SUPERSEDED_CLAIMS.find(claim => claim.pattern.test(key))
-    if (superseded) {
-      flagged.push({ line, reason: `结论已被本库修正：${superseded.note}` })
-      continue
-    }
-    if (target) {
-      const versions = [...key.matchAll(/v(\d+\.\d+\.\d+)/g)].map(match => match[1])
-      const older = versions.find(version => compareVersions(version, target) < 0)
-      if (older) {
-        flagged.push({ line, reason: `提到 v${older}，落后本库目标版本 v${target}` })
-        continue
-      }
-    }
-    clean.push(line)
-  }
-  return { clean, flagged }
-}
-
-/** Append only the new lines to the one experience book, then bump its minor version. */
-function mergeIntoExperience(directory, book, draft, text) {
-  const target = join(directory, book.file)
-  let current = ''
-  try {
-    current = readFileSync(target, 'utf8')
-  } catch (error) {
-    return { ok: false, reason: 'read-failed', detail: String((error && error.message) || error) }
-  }
-  const known = new Set(draftEntries(current).map(entryKey))
-  const incoming = draftEntries(text)
-  const pending = []
-  for (const line of incoming) {
-    const key = entryKey(line)
-    if (!key || known.has(key)) continue
-    known.add(key)
-    pending.push(line)
-  }
-  if (!pending.length) {
-    return { ok: true, mode: 'merge', file: book.file, added: 0, flagged: 0, skipped: incoming.length, version: book.version }
-  }
-  const review = reviewEntries(directory, pending)
-  const sessionTag =
-    (/([0-9a-f]{8})[0-9a-f-]*\.md$/i.exec(draft.name) || [])[1] ||
-    (/([0-9a-z]{6,10})\.md$/i.exec(draft.name) || [])[1] ||
-    'draft'
-  const split = splitExperience(current)
-  const stamp = split.cutoff || cutoffStamp()
-  const parts = String(book.version || '1.0.0').split('.').map(value => Number(value) || 0)
-  const nextVersion = `${parts[0] || 1}.${(parts[1] || 0) + 1}.0`
-  let content = split.cutoff
-    ? current.trimEnd()
-    : `${current.trimEnd()}\n\n<!-- defilade:experience:cutoff ${stamp} -->\n\n## 新版 · 自 ${cutoffLabel(stamp)} 起\n\n> 此线以上为旧版：只留档，不再参与检索、去重与标注。此线以下为当前版本。`
-  if (review.clean.length) {
-    content += `\n\n## 追加 · ${today()} · 会话 ${sessionTag}\n\n${review.clean.join('\n')}\n`
-  }
-  if (review.flagged.length) {
-    const lines = review.flagged.map(item => `- ⚠ ${item.reason}\n  ${item.line}`).join('\n')
-    content += `\n\n## 待核对 · ${today()} · 会话 ${sessionTag}\n\n> 下面几条与当前知识库冲突、或引用了已不存在的文件。确认后手工并入正文，或直接删掉。\n\n${lines}\n`
-  }
-  content = upsertMetaLine(content, '版本', nextVersion)
-  content = upsertMetaLine(content, '更新', today())
-  const backupDirectory = join(directory, '.defilade-backups', `undo-${stampNow()}`)
-  mkdirSync(backupDirectory, { recursive: true })
-  copyFileSync(target, join(backupDirectory, book.file))
-  writeFileSync(target, content, 'utf8')
-  return {
-    ok: true,
-    mode: 'merge',
-    file: book.file,
-    added: review.clean.length,
-    flagged: review.flagged.length,
-    skipped: incoming.length - pending.length,
-    version: nextVersion,
-    cutoff: stamp,
-    backupFile: join(backupDirectory, book.file),
-  }
-}
-
-/** Re-check the existing experience book against the library and mark stale lines in place. */
-function annotateExperience(ctx) {
-  const directory = knowledgeBaseDirectory(ctx)
-  const book = findExperienceBook(directory)
-  if (!book) return { ok: false, reason: 'no-book', detail: '知识库里没有会话经验册' }
-  const target = join(directory, book.file)
-  let text = ''
-  try {
-    text = readFileSync(target, 'utf8')
-  } catch (error) {
-    return { ok: false, reason: 'read-failed', detail: String((error && error.message) || error) }
-  }
-  const split = splitExperience(text)
-  if (!split.cutoff) {
     return {
-      ok: true,
-      annotated: 0,
-      scanned: 0,
-      legacy: draftEntries(split.legacy).length,
       file: book.file,
-      note: '还没有新版分界：先做一次整合，旧条目会整体停用再开始标注',
+      number: book.number,
+      index: book.index,
+      title: book.title,
+      version: book.version,
+      path,
+      body,
+      sections: splitByHeading(body).map(block => ({
+        heading: block.heading,
+        body: block.body,
+        number: (/(\d+(?:\.\d+)*)/.exec(block.heading) || [])[1] || '',
+      })),
     }
-  }
-  const targetVersion = libraryTargetVersion(directory)
-  let scanned = 0
-  let annotated = 0
-  const lines = split.fresh.split(/\r?\n/).map(line => {
-    if (!/^-\s*\[[a-z]+\]/.test(line)) return line
-    scanned += 1
-    if (line.includes('⚠')) return line
-    const key = entryKey(line)
-    const references = new Set(key.match(/(?<![\d-])\d{2}-[^\s`|，、（）()"']+\.md/g) || [])
-    const missing = [...references].filter(reference => !existsSync(join(directory, reference)))
-    let reason = ''
-    if (missing.length) {
-      const archived = missing.filter(reference => existsSync(join(directory, '_archive', reference)))
-      reason = `已失效 · 不再启用：${missing.join('、')}${
-        archived.length ? ' 已归档到 _archive/，原册已不在现行知识库' : ' 已不在知识库（改名或删除）'
-      }`
-    } else {
-      const superseded = SUPERSEDED_CLAIMS.find(claim => claim.pattern.test(key))
-      if (superseded) reason = `已过时 · 不再启用：${superseded.note}`
-      else if (targetVersion) {
-        const older = [...key.matchAll(/v(\d+\.\d+\.\d+)/g)]
-          .map(match => match[1])
-          .find(version => compareVersions(version, targetVersion) < 0)
-        if (older) reason = `已过时 · 不再启用：提到 v${older}，本库目标是 v${targetVersion}`
-      }
-    }
-    if (!reason) return line
-    annotated += 1
-    return `${line}  ⚠ ${reason}`
   })
-  if (!annotated) {
-    return { ok: true, annotated: 0, scanned, legacy: draftEntries(split.legacy).length, file: book.file, cutoff: split.cutoff }
-  }
-  const backupDirectory = join(directory, '.defilade-backups', `undo-${stampNow()}`)
-  mkdirSync(backupDirectory, { recursive: true })
-  copyFileSync(target, join(backupDirectory, book.file))
-  writeFileSync(target, split.head + lines.join('\n'), 'utf8')
-  return {
-    ok: true,
-    annotated,
-    scanned,
-    legacy: draftEntries(split.legacy).length,
-    file: book.file,
-    cutoff: split.cutoff,
-    backupFile: join(backupDirectory, book.file),
-  }
 }
 
-/** One click: digest this conversation, merge it into the single book, then annotate stale lines. */
-function syncExperience(ctx, sessionId) {
-  const digest = sessionId ? writeDigest(ctx, sessionId) : { ok: false, reason: 'no-session', text: '没有可用的会话' }
-  if (!digest.ok) return { ok: false, reason: digest.reason || 'digest-failed', detail: digest.text || '没有可整合的会话' }
-  const merged = promoteDigest(ctx, digest.file)
-  if (!merged.ok) return { ok: false, reason: merged.reason, detail: merged.detail, digest }
-  const pruned = annotateExperience(ctx)
-  const index = rebuildIndex(knowledgeBaseDirectory(ctx))
-  return {
-    ok: true,
-    digest: { file: digest.file, hits: digest.hits },
-    merge: merged,
-    prune: pruned,
-    indexed: index.rows,
-  }
-}
+const LESSONS_FILE = join(DATA_DIR, 'lessons.json')
 
-/** Turn one integrated draft into the single experience book (merge when it exists). */
-function promoteDigest(ctx, requested) {
-  const directory = knowledgeBaseDirectory(ctx)
-  const drafts = listDigests(ctx)
-  if (!drafts.length) return { ok: false, reason: 'no-draft', detail: '草稿区没有可用的草稿' }
-  const draft =
-    (typeof requested === 'string' && drafts.find(item => item.file === requested || item.name === requested)) || drafts[0]
-  let text = ''
+function readLessonsIndex() {
   try {
-    text = readFileSync(draft.file, 'utf8')
-  } catch (error) {
-    return { ok: false, reason: 'read-failed', detail: String((error && error.message) || error) }
-  }
-
-  const existing = findExperienceBook(directory)
-  let result = null
-  if (existing) {
-    result = mergeIntoExperience(directory, existing, draft, text)
-    if (!result.ok) return result
-  } else {
-    const number = nextBookNumber(directory)
-    const target = `${padNumber(number)}-会话经验.md`
-    const review = reviewEntries(directory, draftEntries(text))
-    let content = text.replace(/^#\s.*$/m, `# 会话经验（第 ${number} 册）`)
-    content = content.replace(
-      /^>\s*这是草稿[^\n]*$/m,
-      '> 来源：会话经验草稿自动转正；本册是该知识库唯一的对话经验册，后续会话经验一律并入本册。',
-    )
-    if (review.flagged.length) {
-      const lines = review.flagged.map(item => `- ⚠ ${item.reason}\n  ${item.line}`).join('\n')
-      content += `\n\n## 待核对 · ${today()}\n\n> 下面几条与当前知识库冲突、或引用了已不存在的文件。确认后手工并入正文，或直接删掉。\n\n${lines}\n`
-    }
-    content = upsertMetaLine(content, '版本', '1.0.0')
-    content = upsertMetaLine(content, '更新', today())
-    writeFileSync(join(directory, target), content.trimEnd() + '\n', 'utf8')
-    result = {
-      ok: true,
-      mode: 'create',
-      file: target,
-      number,
-      added: review.clean.length,
-      flagged: review.flagged.length,
-      skipped: 0,
-      version: '1.0.0',
-      lines: content.split(/\r?\n/).length,
-    }
-  }
-
-  const promoted = join(digestDirectory(ctx), '.promoted')
-  mkdirSync(promoted, { recursive: true })
-  try {
-    renameSync(draft.file, join(promoted, draft.name))
+    const raw = JSON.parse(readFileSync(LESSONS_FILE, 'utf8'))
+    return new Set(Array.isArray(raw.written) ? raw.written : [])
   } catch {
-    /* the draft stays in place when it cannot be moved */
+    return new Set()
   }
-  const index = rebuildIndex(directory)
-  return { ...result, draft: draft.name, indexed: index.rows }
 }
 
-
-function undoPromotion(ctx, file, backupFile) {
-  const directory = knowledgeBaseDirectory(ctx)
-  const name = normalizeBookName(file)
-  if (!name) return { ok: false, reason: 'invalid-name', detail: `不是合法册子名：${file}` }
-  const target = join(directory, name)
-  if (backupFile && existsSync(backupFile)) {
-    copyFileSync(backupFile, target)
-    const index = rebuildIndex(directory)
-    return { ok: true, mode: 'restore', file: name, from: backupFile, indexed: index.rows }
+function writeLessonsIndex(set) {
+  try {
+    mkdirSync(DATA_DIR, { recursive: true })
+    writeFileSync(LESSONS_FILE, `${JSON.stringify({ written: [...set], at: new Date().toISOString() }, null, 2)}\n`, 'utf8')
+  } catch {
+    /* index is an optimisation, not a guarantee */
   }
-  if (!existsSync(target)) return { ok: false, reason: 'not-found', detail: `没有 ${name}` }
-  const trash = join(directory, '.defilade-backups', `undo-${stampNow()}`)
-  mkdirSync(trash, { recursive: true })
-  renameSync(target, join(trash, name))
-  const index = rebuildIndex(directory)
-  return { ok: true, mode: 'remove', removed: name, backup: trash, indexed: index.rows }
+}
+
+function lessonsDeps(ctx) {
+  return {
+    libraryDirectory: () => knowledgeBaseDirectory(ctx),
+    stampNow,
+    rebuildIndex,
+    auditKnowledgeBase,
+    readLessonsIndex,
+    writeLessonsIndex,
+  }
+}
+
+/** Read every transcript, mine it, and route the survivors into books. */
+function buildLessonPlan(ctx, options) {
+  const directory = knowledgeBaseDirectory(ctx)
+  const transcripts = readTranscripts({ dataDir: DATA_DIR })
+  const conversations = transcripts.conversations || []
+  const readable = conversations.filter(conversation => conversation.readable)
+  if (!transcripts.ok) {
+    return { ok: false, reason: transcripts.reason || 'no-sessions', text: '这台机器上找不到任何会话记录。' }
+  }
+
+  const lessons = extractLessons(readable, options)
+  const books = richBooks(directory)
+  const plan = planLessons({ books, lessons })
+  const known = readLessonsIndex()
+
+  for (const bucket of plan.books) {
+    for (const item of bucket.items) {
+      item.lessons = item.lessons.filter(lesson => !known.has(`${bucket.file}:${lesson.key}`))
+    }
+    bucket.items = bucket.items.filter(item => item.lessons.length)
+  }
+  plan.books = plan.books.filter(bucket => bucket.items.length)
+
+  const pending = plan.books.reduce((sum, bucket) => sum + bucket.items.reduce((count, item) => count + item.lessons.length, 0), 0)
+  return {
+    ok: true,
+    directory,
+    sessions: {
+      total: conversations.length,
+      readable: readable.length,
+      unreadable: conversations.length - readable.length,
+      lines: readable.reduce((sum, conversation) => sum + conversation.lines.length, 0),
+    },
+    lessons: lessons.length,
+    pending,
+    books: plan.books,
+    stale: plan.stale,
+    conflicts: plan.conflicts,
+    unassigned: plan.unassigned,
+    newBooks: plan.newBooks,
+    written: known.size,
+  }
+}
+
+function describeLessonPlan(plan) {
+  if (!plan.ok) return `## 经验整合\n- ${plan.text || plan.reason}`
+  const rows = plan.books.map(
+    bucket =>
+      `- **${bucket.file}**：${bucket.items.reduce((sum, item) => sum + item.lessons.length, 0)} 条（${bucket.items
+        .map(item => `${item.action === 'append' ? '并入' : '新节'}「${item.heading}」`)
+        .join('、')}）`,
+  )
+  return [
+    '## 经验整合计划',
+    '',
+    `- 会话：读到 ${plan.sessions.total} 个，可用 ${plan.sessions.readable} 个（${plan.sessions.lines} 行）`,
+    `- 提炼：${plan.lessons} 条候选，待写入 ${plan.pending} 条`,
+    `- 判为过时 / 已存在：${plan.stale.length} 条`,
+    `- 需人工判断：${plan.conflicts.length} 条`,
+    `- 无处归类：${plan.unassigned.length} 条`,
+    plan.books.length ? '' : '- 没有需要写入的内容',
+    ...rows,
+    plan.newBooks.length ? `\n- 建议新建册：${plan.newBooks.map(book => `${book.title}（${book.count} 条）`).join('、')}` : '',
+    plan.written ? `\n- 历史上已写入过 ${plan.written} 条（重复的会跳过）` : '',
+    '',
+    '应用需要确认：再调一次并带 confirm=true。',
+  ]
+    .filter(line => line !== null)
+    .join('\n')
 }
 
 /* ------------------------------------------------------------- snapshot */
@@ -3122,7 +2821,13 @@ function snapshot(ctx, sessionId) {
     },
     workflows: scanWorkflows(ctx),
     workflowRoot: workflowRoot(ctx),
-    digests: listDigests(ctx),
+    conversations: (() => {
+      try {
+        return listConversations({ dataDir: DATA_DIR, state: currentState() })
+      } catch (failure) {
+        return { ok: false, reason: String((failure && failure.message) || failure), total: 0, readable: 0, stale: [], conversations: [] }
+      }
+    })(),
     inbox: inboxDirectory(ctx),
   }
 }
@@ -3190,14 +2895,6 @@ async function route(ctx, req, res) {
     const on = body.enabled === true
     setEnabled(sessionId, on)
     const result = snapshot(ctx, sessionId)
-    // Switching on integrates this conversation's own experience into a draft.
-    if (on) {
-      try {
-        result.digest = writeDigest(ctx, sessionId)
-      } catch (error) {
-        result.digest = { ok: false, reason: 'digest-failed', detail: String((error && error.message) || error) }
-      }
-    }
     sendJson(res, 200, result)
     return
   }
@@ -3210,15 +2907,20 @@ async function route(ctx, req, res) {
       sendJson(res, 400, { ok: false, error: 'session is required' })
       return
     }
-    const digest = writeDigest(ctx, sessionId)
-    sendJson(res, digest.ok ? 200 : 409, { ...digest, digests: listDigests(ctx) })
+    const digest = buildLessonPlan(ctx)
+    sendJson(res, digest.ok ? 200 : 409, digest)
     return
   }
 
   if (tail === 'digest/promote') {
     if (!requirePost(req, res)) return
     const body = await readJsonBody(req)
-    const result = promoteDigest(ctx, body.file)
+    const plan = buildLessonPlan(ctx)
+    if (!plan.ok) {
+      sendJson(res, 409, plan)
+      return
+    }
+    const result = applyLessons({ deps: lessonsDeps(ctx), plan, confirm: body.confirm === true })
     sendJson(res, result.ok ? 200 : 400, result)
     return
   }
@@ -3269,22 +2971,34 @@ async function route(ctx, req, res) {
   if (tail === 'digest/sync') {
     if (!requirePost(req, res)) return
     const body = await readJsonBody(req)
-    const sessionId = typeof body.session === 'string' ? body.session : ''
-    sendJson(res, 200, syncExperience(ctx, sessionId))
+    const directory = knowledgeBaseDirectory(ctx)
+    const result = migrateSessionExperience({ directory, books: richBooks(directory), lessonsDeps: true })
+    sendJson(res, result.ok ? 200 : 400, { ...result, confirm: body.confirm === true })
     return
   }
 
   if (tail === 'digest/prune') {
     if (!requirePost(req, res)) return
-    sendJson(res, 200, annotateExperience(ctx))
+    const result = pruneStaleSessions({ state: currentState(), dataDir: DATA_DIR, writeState: persistState })
+    sendJson(res, 200, result)
     return
   }
 
   if (tail === 'digest/promote/undo') {
     if (!requirePost(req, res)) return
     const body = await readJsonBody(req)
-    const result = undoPromotion(ctx, body.file, typeof body.backupFile === 'string' ? body.backupFile : '')
+    const plan = buildLessonPlan(ctx)
+    if (!plan.ok) {
+      sendJson(res, 409, plan)
+      return
+    }
+    const result = applyLessons({ deps: lessonsDeps(ctx), plan, confirm: body.confirm === true })
     sendJson(res, result.ok ? 200 : 400, result)
+    return
+  }
+
+  if (tail === 'connections') {
+    sendJson(res, 200, auditConnections(richBooks(knowledgeBaseDirectory(ctx))))
     return
   }
 
@@ -3379,11 +3093,6 @@ const TOOL_PARAMETERS = {
         'list',
         'read',
         'search',
-        'digest',
-        'sync',
-        'promote',
-        'undo-promote',
-        'prune',
         'audit',
         'fix',
         'slots',
@@ -3393,6 +3102,9 @@ const TOOL_PARAMETERS = {
         'import',
         'export',
         'integrate',
+        'lessons',
+        'conversations',
+        'migrate',
         'version',
         'check-update',
         'update',
@@ -3673,77 +3385,91 @@ function createTool(ctx) {
         return { ok: true, text: `## 命中 ${hits.length} 条\n${text}`, hits }
       }
 
-      if (action === 'digest') {
-        const result = writeDigest(ctx, sessionId)
-        if (!result.ok) return { ...result, text: result.text || `整合失败：${result.reason}` }
-        return {
-          ok: true,
-          file: result.file,
-          text: `已把本会话里 Defilade 相关经验整合成草稿：\n- 文件：${result.file}\n- 命中 ${result.hits} 行，${result.chars} 字符\n草稿不改 01–11 册；确认后再并入项目线。`,
+      if (action === 'lessons') {
+        const plan = buildLessonPlan(ctx)
+        if (!plan.ok) return { ok: false, reason: plan.reason, text: '## 经验整合\n- ' + (plan.text || plan.reason) }
+        if (input.confirm !== true) {
+          return {
+            ok: true,
+            text: describeLessonPlan(plan),
+            plan: {
+              sessions: plan.sessions,
+              lessons: plan.lessons,
+              pending: plan.pending,
+              books: plan.books.map(bucket => bucket.file),
+              stale: plan.stale.length,
+              conflicts: plan.conflicts.length,
+            },
+          }
         }
+        const result = applyLessons({ deps: lessonsDeps(ctx), plan, confirm: true })
+        if (!result.ok) return { ok: false, reason: result.reason, text: '写入失败：' + (result.detail || result.reason) }
+        const report = [
+          '## 经验已写入',
+          ...result.applied.map(item => '- ' + item.file + '：+' + item.added + ' 条'),
+          result.skipped.length ? '- 跳过：' + result.skipped.map(item => item.file + '（' + item.reason + '）').join('、') : '',
+          '- 备份：' + result.backup,
+          '- README 索引：' + result.index.rows + ' 行',
+          '- 复检：' + result.audit.warn + ' 项警告 / ' + result.audit.info + ' 项提示',
+        ].filter(Boolean)
+        return { ok: true, applied: result.applied, backup: result.backup, text: report.join('\n') }
       }
 
-      if (action === 'sync') {
-        const result = syncExperience(ctx, sessionId)
-        if (!result.ok) return { ok: false, reason: result.reason, text: `整合失败：${result.detail || result.reason}` }
-        const merge = result.merge
-        const prune = result.prune
+      if (action === 'conversations') {
+        const list = listConversations({ dataDir: DATA_DIR, state: currentState() })
+        if (input.confirm === true) {
+          const pruned = pruneStaleSessions({ state: currentState(), dataDir: DATA_DIR, writeState: persistState })
+          return {
+            ok: true,
+            removed: pruned.removed,
+            text: '## 已清理失效记录\n- 移除 ' + pruned.removed.length + ' 条' + (pruned.removed.length ? '：' + pruned.removed.join('、') : ''),
+          }
+        }
+        const stale = list.stale.length
         return {
           ok: true,
           text: [
-            '## 会话经验已同步',
-            `- 草稿：${result.digest.file}（命中 ${result.digest.hits} 行）`,
-            merge.mode === 'merge'
-              ? `- 并入：${merge.file}（新增 ${merge.added}，跳过重复 ${merge.skipped}，标注待核对 ${merge.flagged}，版本 → ${merge.version}）`
-              : `- 新建：${merge.file}（编号 ${padNumber(merge.number)}，${merge.lines} 行）`,
-            prune.ok
-              ? `- 过期标注：扫描 ${prune.scanned} 条，标注 ${prune.annotated} 条${prune.note ? `（${prune.note}）` : ''}`
-              : `- 过期标注：${prune.reason || '跳过'}`,
-            `- README 索引已重建（${result.indexed} 册）`,
+            '## 会话记录',
+            '- 磁盘上可读：' + list.readable + ' / ' + list.total,
+            '- 已激活插件：' + list.activated + '，其中失效 ' + stale + ' 条',
+            stale ? '- 失效记录：' + list.stale.slice(0, 8).join('、') + (stale > 8 ? ' …' : '') : '- 没有失效记录',
+            '- 清理失效记录：再调一次并带 confirm=true',
           ].join('\n'),
+          conversations: list.conversations.slice(0, 20),
         }
       }
 
-      if (action === 'promote') {
-        const result = promoteDigest(ctx, input.draft)
-        if (!result.ok) return { ok: false, reason: result.reason, text: `生成册子失败：${result.detail || result.reason}` }
-        const headline =
-          result.mode === 'merge'
-            ? `已并入唯一的会话经验册：${result.file}（新增 ${result.added} 条，跳过重复 ${result.skipped} 条，标注待核对 ${result.flagged || 0} 条，版本 → ${result.version}）`
-            : `已新建会话经验册：${result.file}（编号 ${padNumber(result.number)}，${result.lines} 行，标注待核对 ${result.flagged || 0} 条）`
-        return {
-          ok: true,
-          mode: result.mode,
-          file: result.file,
-          added: result.added,
-          skipped: result.skipped,
-          version: result.version,
-          backupFile: result.backupFile || '',
-          text: `## 草稿已转正\n- ${headline}\n- README 索引已重建（${result.indexed} 册）\n- 原草稿已归档到 digests/.promoted/${result.draft}\n撤销：调 undo-promote（带 backup 可还原到合并前）。`,
+      if (action === 'migrate') {
+        const directory = knowledgeBaseDirectory(ctx)
+        const result = migrateSessionExperience({ directory, books: richBooks(directory), lessonsDeps: true })
+        if (!result.ok) return { ok: false, reason: result.reason, text: '迁移失败：' + (result.detail || result.reason) }
+        if (!result.moved) return { ok: true, text: '## 迁移\n- ' + (result.reason || '无需迁移') }
+        const planned = result.plan && Array.isArray(result.plan.books) ? result.plan.books : []
+        const pending = planned.reduce((sum, bucket) => sum + bucket.items.reduce((count, item) => count + item.lessons.length, 0), 0)
+        if (input.confirm !== true || !pending) {
+          return {
+            ok: true,
+            text: [
+              '## 会话经验册已退役',
+              '- 归档：' + result.archived,
+              '- 从库中移除：' + result.moved,
+              '- 抽出条目：' + result.harvested + ' 条，可归入 ' + planned.length + ' 册（' + pending + ' 条）',
+              pending ? '- 写入需再调一次并带 confirm=true' : '- 其余条目已随归档保留',
+            ].join('\n'),
+            pending,
+          }
         }
-      }
-
-      if (action === 'undo-promote') {
-        const result = undoPromotion(ctx, input.book || input.draft, input.backup)
-        if (!result.ok) return { ok: false, reason: result.reason, text: `撤销失败：${result.detail || result.reason}` }
+        const applied = applyLessons({ deps: lessonsDeps(ctx), plan: result.plan, confirm: true })
         return {
           ok: true,
-          text:
-            result.mode === 'restore'
-              ? `已还原：${result.file} 回到合并前的版本（来源 ${result.from}）\nREADME 索引已重建（${result.indexed} 册）。`
-              : `已撤销：${result.removed}（备份在 ${result.backup}）\nREADME 索引已重建（${result.indexed} 册）。`,
-        }
-      }
-
-      if (action === 'prune') {
-        const result = annotateExperience(ctx)
-        if (!result.ok) return { ok: false, reason: result.reason, text: `整理失败：${result.detail || result.reason}` }
-        return {
-          ok: true,
-          annotated: result.annotated,
-          text: result.annotated
-            ? `## 会话经验整理\n- 扫描 ${result.scanned} 条，标注 ${result.annotated} 条（行尾追加 ⚠ 原因）\n- 文件：${result.file}\n- 备份：${result.backupFile}`
-            : `## 会话经验整理\n- 扫描 ${result.scanned} 条，没有需要标注的内容`,
+          text: [
+            '## 会话经验册已退役并归册',
+            '- 归档：' + result.archived,
+            '- 移除：' + result.moved,
+            ...applied.applied.map(item => '- ' + item.file + '：+' + item.added + ' 条'),
+            '- 备份：' + applied.backup,
+            '- 复检：' + applied.audit.warn + ' 项警告 / ' + applied.audit.info + ' 项提示',
+          ].join('\n'),
         }
       }
 

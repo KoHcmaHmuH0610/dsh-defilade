@@ -54,6 +54,23 @@ window.__ModuleLoader__.load({
         backup: 'Backup',
         digest: 'Experience digest',
         digestHint: 'Pulls this conversation’s Defilade-related experience into a draft. Drafts only — the numbered books stay untouched.',
+        lessonsTitle: 'Lessons',
+        lessonsRun: 'Mine sessions',
+        lessonsApply: 'Apply plan',
+        lessonsPrune: 'Prune stale',
+        lessonsRetire: 'Retire book',
+        lessonsHint:
+          'Reads every session on this machine, mines mistakes, methods, facts and decisions, then routes them into the right books. Stale or duplicated entries are skipped.',
+        lessonsReadable: 'Readable',
+        lessonsActivated: 'Activated',
+        lessonsStale: 'Stale records',
+        lessonsMined: 'Mined',
+        lessonsPending: 'To write',
+        lessonsSkipped: 'Skipped',
+        lessonsOrphan: 'Unrouted',
+        lessonsNothing: 'Nothing to write — the library is already up to date.',
+        lessonsNewBook: 'Suggested books',
+        lessonsBusy: 'Reading sessions and the library…',
         digestRun: 'Integrate this session',
         digestRunAll: 'Integrate',
         digestEmpty: 'No draft yet — switching Defilade on writes one automatically.',
@@ -154,6 +171,22 @@ window.__ModuleLoader__.load({
         backup: '备份',
         digest: '历史经验整合',
         digestHint: '把本对话里 Defilade 相关的经验抽成草稿；只写草稿区，编号册子不动。',
+        lessonsTitle: '经验整合',
+        lessonsRun: '整合经验',
+        lessonsApply: '应用计划',
+        lessonsPrune: '清理失效会话',
+        lessonsRetire: '退役经验册',
+        lessonsHint: '读遍本机所有会话记录，提炼错误示范、方法论、事实与结论，按册归类写入；过时或已存在的条目自动跳过。',
+        lessonsReadable: '可读会话',
+        lessonsActivated: '已激活',
+        lessonsStale: '失效记录',
+        lessonsMined: '提炼',
+        lessonsPending: '待写入',
+        lessonsSkipped: '跳过',
+        lessonsOrphan: '无归属',
+        lessonsNothing: '没有需要写入的内容，库里已经是最新。',
+        lessonsNewBook: '建议新建册',
+        lessonsBusy: '正在读取会话与知识库…',
         digestRun: '整合本会话历史',
         digestRunAll: '整合',
         digestEmpty: '还没有草稿。开启 Defilade 时会自动生成一份。',
@@ -817,7 +850,6 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'dfl-card-head-actions' },
-                h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => props.reload() }, t('refresh')),
                 h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: detect }, t('scan')),
                 h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => bootstrap('new') }, t('createLibrary')),
                 h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => setShowImport(value => !value) }, t('importLibrary')),
@@ -1062,25 +1094,19 @@ window.__ModuleLoader__.load({
 
         /* ------------------------------------------------------------- digest */
 
-        function DigestCard(props) {
-          const data = props.data
+        function LessonCard(props) {
+          const data = props.data || {}
+          const conversations = data.conversations || { total: 0, readable: 0, activated: 0, stale: [] }
+          const [plan, setPlan] = React.useState(null)
           const [busy, setBusy] = React.useState(false)
-          const [result, setResult] = React.useState(null)
+          const [note, setNote] = React.useState(null)
           const [error, setError] = React.useState(null)
-          const [promoted, setPromoted] = React.useState(null)
-          const [pruned, setPruned] = React.useState(null)
-          const sessions = data && Array.isArray(data.sessions) ? data.sessions : []
-          const digests = data && Array.isArray(data.digests) ? data.digests : []
 
-          const sync = async sessionId => {
+          const run = async task => {
             setBusy(true)
             setError(null)
             try {
-              const outcome = await post('/digest/sync', { session: sessionId || '' })
-              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || 'sync failed')
-              setPromoted(outcome.merge)
-              setPruned(outcome.prune)
-              props.reload()
+              await task()
             } catch (failure) {
               setError(String((failure && failure.message) || failure))
             } finally {
@@ -1088,62 +1114,41 @@ window.__ModuleLoader__.load({
             }
           }
 
-          const prune = async () => {
-            setBusy(true)
-            setError(null)
-            try {
+          const buildPlan = () =>
+            run(async () => {
+              const outcome = await post('/digest', {})
+              if (!outcome.ok) throw new Error(outcome.text || outcome.reason || '计划生成失败')
+              setPlan(outcome)
+              setNote(null)
+            })
+
+          const applyPlan = () =>
+            run(async () => {
+              const outcome = await post('/digest/promote', { confirm: true })
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || '写入失败')
+              setNote(
+                `已写入 ${outcome.applied.reduce((sum, item) => sum + item.added, 0)} 条，涉及 ${outcome.applied.length} 册；备份 ${outcome.backup}`,
+              )
+              setPlan(null)
+              if (props.reload) props.reload()
+            })
+
+          const prune = () =>
+            run(async () => {
               const outcome = await post('/digest/prune', {})
-              setPromoted(null)
-              setPruned(outcome)
-              props.reload()
-            } catch (failure) {
-              setError(String((failure && failure.message) || failure))
-            } finally {
-              setBusy(false)
-            }
-          }
+              setNote(`已清理失效会话记录 ${outcome.removed.length} 条`)
+              if (props.reload) props.reload()
+            })
 
-          const promote = async () => {
-            if (!digests.length) return
-            setBusy(true)
-            setError(null)
-            try {
-              const outcome = await post('/digest/promote', { file: digests[0].file })
-              setPromoted(outcome)
-              props.reload()
-            } catch (failure) {
-              setError(String((failure && failure.message) || failure))
-            } finally {
-              setBusy(false)
-            }
-          }
+          const retire = () =>
+            run(async () => {
+              const outcome = await post('/digest/sync', { confirm: true })
+              if (!outcome.ok) throw new Error(outcome.detail || outcome.reason || '迁移失败')
+              setNote(outcome.moved ? `会话经验册已退役：${outcome.moved} → ${outcome.archived}` : outcome.reason || '无需迁移')
+              if (props.reload) props.reload()
+            })
 
-          const undoPromote = async (file, backupFile) => {
-            setBusy(true)
-            setError(null)
-            try {
-              await post('/digest/promote/undo', { file, backupFile: backupFile || '' })
-              setPromoted(null)
-              props.reload()
-            } catch (failure) {
-              setError(String((failure && failure.message) || failure))
-            } finally {
-              setBusy(false)
-            }
-          }
-
-          const run = async sessionId => {
-            setBusy(true)
-            setError(null)
-            try {
-              setResult(await post('/digest', { session: sessionId }))
-              props.reload()
-            } catch (failure) {
-              setError(String((failure && failure.message) || failure))
-            } finally {
-              setBusy(false)
-            }
-          }
+          const stale = Array.isArray(conversations.stale) ? conversations.stale : []
 
           return h(
             'div',
@@ -1151,94 +1156,69 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'dfl-card-head' },
-              h('h2', null, t('digest')),
+              h('h2', null, t('lessonsTitle')),
               h(
                 'div',
                 { className: 'dfl-card-head-actions' },
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dfl-btn is-primary',
-                    disabled: busy,
-                    onClick: () => sync(sessions[0] ? sessions[0].id : ''),
-                  },
-                  t('sync'),
-                ),
-                h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: prune }, t('prune')),
-                sessions.length
-                  ? h(
-                      'button',
-                      { type: 'button', className: 'dfl-btn', disabled: busy, onClick: () => run(sessions[0].id) },
-                      t('digestRun'),
-                    )
-                  : null,
+                h('button', { type: 'button', className: 'dfl-btn is-primary', disabled: busy, onClick: buildPlan }, t('lessonsRun')),
+                plan && plan.pending ? h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: applyPlan }, t('lessonsApply')) : null,
+                stale.length ? h('button', { type: 'button', className: 'dfl-btn', disabled: busy, onClick: prune }, t('lessonsPrune')) : null,
+                h('button', { type: 'button', className: 'dfl-ghost', disabled: busy, onClick: retire }, t('lessonsRetire')),
               ),
             ),
-            h('p', { className: 'dfl-hint' }, t('digestHint')),
-            error ? h('p', { className: 'dfl-empty dfl-error' }, error) : null,
-            result && result.ok
-              ? h('p', { className: 'dfl-hint' }, `${t('digestLatest')} ${result.file} · ${result.hits} hits`)
-              : null,
-            pruned && pruned.ok
-              ? h(
-                  'p',
-                  { className: 'dfl-hint' },
-                  `${t('prune')}：扫描 ${pruned.scanned} 条，标注 ${pruned.annotated} 条` +
-                    (pruned.legacy ? ` · 旧版 ${pruned.legacy} 条已停用` : '') +
-                    (pruned.note ? ` · ${pruned.note}` : ''),
-                )
-              : null,
-            promoted && promoted.ok
+            h(
+              'p',
+              { className: 'dfl-hint' },
+              t('lessonsHint'),
+            ),
+            h(
+              'div',
+              { className: 'dfl-kv' },
+              h('span', null, t('lessonsReadable') + '：', h('b', null, conversations.readable || 0), ' / ' + (conversations.total || 0)),
+              h('span', null, t('lessonsActivated') + '：', h('b', null, conversations.activated || 0)),
+              stale.length ? h('span', { className: 'dfl-pill is-warn' }, t('lessonsStale') + ' ' + stale.length) : null,
+            ),
+            plan
               ? h(
                   'div',
-                  { className: 'dfl-row' },
-                  h('span', { className: 'dfl-name dfl-mono' }, `${t('promoteDone')}：${promoted.file}`),
+                  { className: 'dfl-plan' },
                   h(
-                    'span',
-                    { className: 'dfl-pill is-on' },
-                    promoted.mode === 'merge'
-                      ? `+${promoted.added}${promoted.flagged ? ` · ⚠${promoted.flagged}` : ''} · v${promoted.version}`
-                      : `v1.0.0 · ${promoted.lines}${promoted.flagged ? ` · ⚠${promoted.flagged}` : ''}`,
+                    'div',
+                    { className: 'dfl-kv' },
+                    h('span', null, t('lessonsMined') + '：', h('b', null, plan.lessons)),
+                    h('span', null, t('lessonsPending') + '：', h('b', null, plan.pending)),
+                    h('span', null, t('lessonsSkipped') + '：', h('b', null, plan.stale.length)),
+                    h('span', null, t('lessonsOrphan') + '：', h('b', null, plan.unassigned.length)),
                   ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dfl-ghost',
-                      disabled: busy,
-                      onClick: () => undoPromote(promoted.file, promoted.backupFile),
-                    },
-                    t('promoteUndo'),
-                  ),
+                  plan.books.length
+                    ? plan.books.map(bucket =>
+                        h(
+                          'div',
+                          { className: 'dfl-row', key: bucket.file },
+                          h('span', { className: 'dfl-name' }, bucket.file),
+                          h(
+                            'span',
+                            { className: 'dfl-pill' },
+                            bucket.items.reduce((sum, item) => sum + item.lessons.length, 0) + ' 条',
+                          ),
+                          h(
+                            'span',
+                            { className: 'dfl-hint' },
+                            bucket.items.map(item => (item.action === 'append' ? '并入' : '新节') + '「' + item.heading + '」').join('、'),
+                          ),
+                        ),
+                      )
+                    : h('p', { className: 'dfl-hint' }, t('lessonsNothing')),
+                  plan.newBooks.length
+                    ? h('p', { className: 'dfl-hint' }, t('lessonsNewBook') + '：' + plan.newBooks.map(book => book.title + '（' + book.count + '）').join('、'))
+                    : null,
                 )
               : null,
-            sessions.map((entry, index) =>
-              h(
-                'div',
-                { className: 'dfl-row', key: entry.id || index },
-                h('span', { className: 'dfl-name dfl-mono', title: entry.id }, entry.id),
-                h('span', { className: 'dfl-pill' }, t('since') + ' ' + formatTime(entry.since)),
-                h('button', { type: 'button', className: 'dfl-ghost', disabled: busy, onClick: () => sync(entry.id) }, t('digestRunAll')),
-              ),
-            ),
-            digests.length
-              ? digests
-                  .slice(0, 6)
-                  .map((digest, index) =>
-                    h(
-                      'div',
-                      { className: 'dfl-row', key: digest.name || index },
-                      h('span', { className: 'dfl-name dfl-mono', title: digest.file }, digest.name),
-                      h('span', { className: 'dfl-pill' }, String(digest.bytes) + ' B'),
-                      h('span', { className: 'dfl-pill' }, formatTime(digest.updated)),
-                    ),
-                  )
-              : h('p', { className: 'dfl-empty' }, t('digestEmpty')),
+            busy ? h('p', { className: 'dfl-hint' }, t('lessonsBusy')) : null,
+            note ? h('p', { className: 'dfl-hint' }, note) : null,
+            error ? h('p', { className: 'dfl-empty dfl-error' }, error) : null,
           )
         }
-
-        /* --------------------------------------------------------- workflows */
 
         function WorkflowCard(props) {
           const data = props.data
@@ -1456,7 +1436,7 @@ window.__ModuleLoader__.load({
                   : h('p', { className: 'dfl-empty' }, knowledgeBase && knowledgeBase.exists ? t('none') : t('missing')),
               ),
               h(AuditCard, { reload }),
-              h(DigestCard, { data, reload }),
+              h(LessonCard, { data, reload }),
               h(WorkflowCard, { data, reload }),
               h(
                 'div',

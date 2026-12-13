@@ -1,7 +1,7 @@
 {
   "name": "dsh-defilade",
-  "version": "0.3.1",
-  "description": "Session-scoped Defilade console: sidebar panel, composer toggle, a self-updating knowledge-base tool (detect / bootstrap / import / integrate) and a ten-dimension audit whose fixes really rewrite files.",
+  "version": "0.4.0",
+  "description": "Session-scoped Defilade console: sidebar panel, composer toggle, a library-wide lesson pipeline that mines every local session transcript into the right books, a ten-dimension audit with cross-book connection checks, and a self-updater.",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -12,6 +12,7 @@
   },
   "files": [
     "index.js",
+    "lessons.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

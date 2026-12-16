@@ -158,12 +158,36 @@ dsh plugin --profile desktop add <本目录>
 | `DEFILADE_INBOX` | `<知识库同级>/defilade-inbox` | 草稿区（`digests/`、`capture-*.md`） |
 | `DEFILADE_WORKFLOWS` | `<cwd>/defilade-workflows` | 工作流槽位根目录 |
 | `DEFILADE_STATE` | `~/.dsh/defilade-plugin/state.json` | 激活表，无 BOM UTF-8；文件时间戳变化自动重读 |
+| `seedAuto` | `true` | `config.json` 中可设 false，关闭首次安装自动生成基础库 |
 
 本机 `~/.dsh/defilade-plugin/config.json`：
 
 ```json
 { "knowledgeBase": "D:\\deep\\defilade-mod-kb", "workflows": "D:\\deep\\defilade-workflows" }
 ```
+
+## 随插件附带的游戏本体基础库
+
+插件包内含 `seed/`：一套只讨论 Defilade 游戏本体、不含具体模组的基础知识库（8 册 + `manifest.json`）。内容为概念级、去标识化描述，不列脚本文件名、内部对象名、路径、常量名或代码片段。
+
+- `01-手册.md` 导读、证据等级、阅读路径
+- `02-引擎与运行环境.md` 引擎、导出形态、子系统规模
+- `03-资源包与运行机制.md` 加密资源包、项目设置、字节码与反射
+- `04-脚本与场景架构.md` 主场景与脚本架构
+- `05-核心对象与数据契约.md` 主控、士兵、班、载具、弹药的概念性契约
+- `06-联机协议与同步模型.md` 会话、消息类别、主键与同步
+- `07-门禁地图与对局机制.md` 门禁分层、对局配置、地图生成、AI 层级
+- `08-版本基线与差异.md` Demo 与 EA 版本特征和差异
+
+行为：
+
+- 其他用户首次安装，若本机没有任何候选知识库目录，会自动创建默认库并写入这 8 册
+- 新建空知识库（`bootstrap mode=new`）会自动带入基础库
+- 已有知识库目录不会被注入或覆盖；接管已有目录（`mode=adopt`）不写入基础库
+- 手动补入：`defilade action=seed`（或 `POST /defilade/api/seed`），只对空库生效，已有文件时返回 `not-empty`
+- `config.json` 设 `"seedAuto": false` 可关闭首次安装自动生成
+
+已装库的身体体检结果：8 册、编号连续、0 warn / 0 info。
 
 ## 接口（Client ↔ Host，同源 cookie 鉴权）
 
@@ -177,6 +201,7 @@ dsh plugin --profile desktop add <本目录>
 | POST | `/defilade/api/plan/apply` | `{items:[…]}` 备份后执行选中的方案项 |
 | POST | `/defilade/api/digest/promote` | `{file?}` 草稿转正为编号册子 |
 | POST | `/defilade/api/digest/promote/undo` | `{file}` 撤销生成 |
+| POST | `/defilade/api/seed` | 向空知识库写入随包基础库；已有内容时返回 `not-empty` |
 | GET | `/defilade/api/workflows` | 槽位列表 |
 | POST | `/defilade/api/workflows/import` | `{path}` 导入目录 |
 | POST | `/defilade/api/workflows/create` | `{id,title,entry}` 新建槽位 |
@@ -291,9 +316,10 @@ defilade action=bootstrap mode=new    path=D:/notes/my-kb   # 新建空库
 defilade action=bootstrap mode=adopt  path=D:/notes/old-kb  # 接管已有目录
 ```
 
-- `new`：写 `01-手册.md`（三条铁律 / 编号与版本约定）、带受管索引的 `README.md`、`imports/`、`library.json`
+- `new`：若目录为空库，写入随包基础库（8 册），再补 `README.md`、`imports/`、`library.json`；若已有书则跳过基础库
 - `adopt`：**不移动任何文件**，只补缺的 `01-手册.md`、重建 README 索引、写 `library.json`；编号与元数据漂移交给 `fix`
 - 两种模式都会把 `knowledgeBase` 写进 `config.json`
+- 手动补基础库：`defilade action=seed`
 
 ### 3. 注入别人的库（`import` / `export`）
 

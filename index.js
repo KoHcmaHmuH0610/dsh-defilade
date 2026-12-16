@@ -676,6 +676,156 @@ function ensureReadme(directory) {
   return false
 }
 
+/* ------------------------------------------------------------ seed library */
+
+const SEED_MARKER = '.defilade-seed.json'
+
+function seedDirectory() {
+  return join(PLUGIN_DIR, 'seed')
+}
+
+/** Read and validate the seed manifest shipped inside the package. */
+function readSeedManifest() {
+  const directory = seedDirectory()
+  const file = join(directory, 'manifest.json')
+  if (!existsSync(file)) return { ok: false, reason: 'seed-missing', detail: `缺少 ${file}` }
+  let parsed = null
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+  } catch (error) {
+    return { ok: false, reason: 'seed-bad-manifest', detail: `manifest.json 无法解析：${String((error && error.message) || error)}` }
+  }
+  if (!parsed || !Array.isArray(parsed.books) || !parsed.books.length) {
+    return { ok: false, reason: 'seed-bad-manifest', detail: 'manifest.json 缺少 books' }
+  }
+  const books = []
+  for (const entry of parsed.books) {
+    if (!entry || typeof entry.file !== 'string' || !/^[^\\/]+\.md$/i.test(entry.file)) {
+      return { ok: false, reason: 'seed-bad-manifest', detail: 'books[].file 不合法' }
+    }
+    const path = join(directory, entry.file)
+    if (!existsSync(path)) return { ok: false, reason: 'seed-bad-manifest', detail: `manifest 引用的文件不存在：${entry.file}` }
+    books.push({ file: entry.file, title: String(entry.title || entry.file), path })
+  }
+  return {
+    ok: true,
+    version: String(parsed.seedVersion || '0'),
+    title: String(parsed.title || 'Defilade 游戏本体基础知识库'),
+    generatedAt: parsed.generatedAt || null,
+    books,
+    directory,
+  }
+}
+
+function readSeedMarker(directory) {
+  try {
+    const marker = JSON.parse(readFileSync(join(directory, SEED_MARKER), 'utf8').replace(/^\uFEFF/, ''))
+    return marker && typeof marker === 'object' ? marker : null
+  } catch {
+    return null
+  }
+}
+
+function seedStatus(directory) {
+  const manifest = readSeedManifest()
+  const marker = directory ? readSeedMarker(directory) : null
+  return {
+    available: manifest.ok,
+    version: manifest.ok ? manifest.version : null,
+    title: manifest.ok ? manifest.title : null,
+    books: manifest.ok ? manifest.books.length : 0,
+    installed: Boolean(marker && marker.installedAt),
+    installedVersion: marker && marker.seedVersion ? String(marker.seedVersion) : null,
+  }
+}
+
+/** Copy the bundled base library into an empty knowledge-base directory. */
+function seedLibrary(directory, options) {
+  const manifest = readSeedManifest()
+  if (!manifest.ok) return { ok: false, reason: manifest.reason, detail: manifest.detail, installed: [], skipped: [] }
+  if (!directory) return { ok: false, reason: 'no-path', detail: '没有目标目录', installed: [], skipped: [] }
+  const onlyIfEmpty = !options || options.onlyIfEmpty !== false
+  let existing = []
+  try {
+    existing = scanBooks(directory).filter(book => !book.index)
+  } catch {
+    existing = []
+  }
+  if (onlyIfEmpty && existing.length) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'not-empty',
+      version: manifest.version,
+      installed: [],
+      skipped: existing.map(book => book.file),
+    }
+  }
+  try {
+    mkdirSync(directory, { recursive: true })
+  } catch (error) {
+    return { ok: false, reason: 'no-access', detail: String((error && error.message) || error), installed: [], skipped: [] }
+  }
+  const installed = []
+  const skipped = []
+  for (const book of manifest.books) {
+    const target = join(directory, book.file)
+    if (existsSync(target)) {
+      skipped.push(book.file)
+      continue
+    }
+    try {
+      copyFileSync(book.path, target)
+      installed.push(book.file)
+    } catch (error) {
+      return {
+        ok: false,
+        reason: 'no-access',
+        detail: `${book.file}：${String((error && error.message) || error)}`,
+        installed,
+        skipped,
+      }
+    }
+  }
+  if (installed.length) {
+    try {
+      writeFileSync(
+        join(directory, SEED_MARKER),
+        `${JSON.stringify({ seedVersion: manifest.version, installedAt: new Date().toISOString(), files: installed }, null, 2)}\n`,
+        'utf8',
+      )
+    } catch {
+      /* the marker is diagnostics, not a prerequisite */
+    }
+  }
+  return {
+    ok: true,
+    version: manifest.version,
+    title: manifest.title,
+    installed,
+    skipped,
+    reason: installed.length ? 'installed' : 'already-installed',
+  }
+}
+
+/** First run with no knowledge base anywhere: create a seeded one. */
+function ensureSeedProvisioning(ctx) {
+  try {
+    const config = readConfig()
+    if (config.seedAuto === false) return null
+    if (process.env.DEFILADE_KB && process.env.DEFILADE_KB.trim()) return null
+    const candidates = knowledgeBaseCandidates(ctx)
+    if (!candidates.length) return null
+    if (candidates.some(candidate => existsSync(candidate))) return null
+    const result = bootstrapKnowledgeBase(ctx, { mode: 'new', path: candidates[0] })
+    if (result && result.ok) console.log(`[defilade] seeded knowledge base at ${result.path}`)
+    return result
+  } catch (error) {
+    console.warn(`[defilade] seed provisioning skipped: ${String((error && error.message) || error)}`)
+    return null
+  }
+}
+
 /** Create a fresh library, or adopt an existing folder without moving a single file. */
 function bootstrapKnowledgeBase(ctx, input) {
   const mode = input && input.mode === 'adopt' ? 'adopt' : 'new'
@@ -697,6 +847,11 @@ function bootstrapKnowledgeBase(ctx, input) {
     return { ok: false, reason: 'no-access', detail: String((error && error.message) || error) }
   }
   const changes = []
+  let seed = null
+  if (mode === 'new' && books.filter(book => !book.index).length === 0) {
+    seed = seedLibrary(target, { onlyIfEmpty: true })
+    if (seed.ok && seed.installed.length) changes.push(`基础库 ${seed.version}（${seed.installed.length} 册）`)
+  }
   if (ensureHandbook(target)) changes.push('01-手册.md')
   if (ensureReadme(target)) changes.push('README.md')
   const library = writeLibrary(target, { label: basename(target) })
@@ -715,6 +870,7 @@ function bootstrapKnowledgeBase(ctx, input) {
     books: scanBooks(target).filter(book => !book.index).length,
     changes,
     library,
+    seed: seed || { ok: false, skipped: true, reason: mode === 'adopt' ? 'adopt' : 'not-empty' },
   }
 }
 
@@ -2821,6 +2977,7 @@ function snapshot(ctx, sessionId) {
     },
     workflows: scanWorkflows(ctx),
     workflowRoot: workflowRoot(ctx),
+    seed: seedStatus(knowledgeBase),
     conversations: (() => {
       try {
         return listConversations({ dataDir: DATA_DIR, state: currentState() })
@@ -2936,6 +3093,22 @@ async function route(ctx, req, res) {
     if (!requirePost(req, res)) return
     const body = await readJsonBody(req)
     const result = bootstrapKnowledgeBase(ctx, { path: body.path, mode: body.mode })
+    sendJson(res, result.ok ? 200 : 400, result)
+    return
+  }
+
+  if (tail === 'seed') {
+    if (!requirePost(req, res)) return
+    const body = await readJsonBody(req)
+    const directory = typeof body.path === 'string' && body.path.trim() ? resolve(body.path.trim()) : knowledgeBaseDirectory(ctx)
+    const result = seedLibrary(directory, { onlyIfEmpty: true })
+    if (result.ok && !result.skipped) {
+      try {
+        bootstrapKnowledgeBase(ctx, { mode: 'new', path: directory })
+      } catch {
+        /* bootstrap completes README/library; seed files are already in place */
+      }
+    }
     sendJson(res, result.ok ? 200 : 400, result)
     return
   }
@@ -3099,6 +3272,7 @@ const TOOL_PARAMETERS = {
         'capture',
         'detect',
         'bootstrap',
+        'seed',
         'import',
         'export',
         'integrate',
@@ -3275,6 +3449,37 @@ function createTool(ctx) {
           ok: true,
           text: [`## 本机知识库识别（扫描 ${result.scanned} 个目录）`, ...lines, '', '最高分那条用 bootstrap（mode=adopt，path 填该路径）接管'].join('\n'),
           results: result.results,
+        }
+      }
+
+      if (action === 'seed') {
+        const directory = knowledgeBaseDirectory(ctx)
+        const result = seedLibrary(directory, { onlyIfEmpty: true })
+        if (!result.ok) return { ok: false, reason: result.reason, text: `载入基础库失败：${result.detail || result.reason}` }
+        if (result.skipped) {
+          return { ok: true, skipped: true, text: `## 基础库\n- 当前库已有内容（${result.reason}），未覆盖任何文件` }
+        }
+        try {
+          bootstrapKnowledgeBase(ctx, { mode: 'new', path: directory })
+        } catch {
+          /* bootstrap completes README/library; seed files are already in place */
+        }
+        let rows = 0
+        try {
+          rows = rebuildIndex(directory).rows
+        } catch {
+          /* index rebuild is best effort */
+        }
+        return {
+          ok: true,
+          version: result.version,
+          installed: result.installed,
+          text: [
+            `## 已载入基础库 v${result.version}`,
+            `- 路径：${directory}`,
+            `- 写入：${result.installed.length} 册（${result.installed.join('、')}）`,
+            `- README 索引：${rows} 行`,
+          ].join('\n'),
         }
       }
 
@@ -3924,6 +4129,7 @@ export function apply(ctx) {
   cache = null
   cacheStamp = -1
   currentState()
+  ensureSeedProvisioning(ctx)
 
   ctx.effect(
     () =>
@@ -3985,3 +4191,6 @@ export function apply(ctx) {
     )
   }
 }
+
+// Exported for the seed/audit verification harness and for reuse by future CLI entry points.
+export { auditKnowledgeBase, bootstrapKnowledgeBase, ensureSeedProvisioning, readSeedManifest, seedLibrary, seedStatus }

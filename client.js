@@ -751,6 +751,7 @@ window.__ModuleLoader__.load({
         function LibraryCard(props) {
           const data = props.data
           const knowledgeBase = (data && data.knowledgeBase) || null
+          const seed = (data && data.seed) || null
           const imports = knowledgeBase && Array.isArray(knowledgeBase.imports) ? knowledgeBase.imports : []
           const listed = knowledgeBase && Array.isArray(knowledgeBase.books) ? knowledgeBase.books.filter(book => !book.index) : []
           const empty = !knowledgeBase || !knowledgeBase.exists || (knowledgeBase.empty === true && !imports.length)
@@ -865,8 +866,16 @@ window.__ModuleLoader__.load({
               h('span', null, t('books') + '：', h('b', null, String(listed.length))),
               h('span', null, t('imports') + '：', h('b', null, String(imports.length))),
               empty ? h('span', { className: 'dfl-pill is-warn' }, t('emptyLibrary')) : null,
+              seed && seed.available
+                ? h(
+                    'span',
+                    { className: 'dfl-pill' + (seed.installed ? ' is-on' : '') },
+                    seed.installed ? `seed v${seed.installedVersion || seed.version}` : `基础库 v${seed.version} · ${seed.books} 册`,
+                  )
+                : null,
             ),
             empty ? h('p', { className: 'dfl-hint' }, t('emptyLibraryHint')) : null,
+            empty && seed && seed.available ? h('p', { className: 'dfl-hint' }, `随插件附带游戏本体基础库 v${seed.version}（${seed.books} 册）：新建空库时会自动写入。`) : null,
             h('input', {
               className: 'dfl-input',
               placeholder: '知识库路径（可留空：新建时用默认位置，扫描时用当前目录）',

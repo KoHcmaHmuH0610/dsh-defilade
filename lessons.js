@@ -141,7 +141,14 @@ function cacheDirectory(dataDir) {
 function readCache(cacheFile, signature) {
   try {
     const cached = JSON.parse(readFileSync(cacheFile, 'utf8'))
-    if (cached && cached.signature === signature && Array.isArray(cached.lines)) return cached
+    if (
+      cached &&
+      cached.signature === signature &&
+      cached.conversation &&
+      Array.isArray(cached.conversation.lines)
+    ) {
+      return cached
+    }
   } catch {
     /* miss */
   }
@@ -813,3 +820,5 @@ export function migrateSessionExperience(options) {
 }
 
 export const LESSON_KINDS = KIND_LABEL
+
+export { readCache }

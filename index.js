@@ -203,6 +203,19 @@ function digestDirectory(ctx) {
   return join(inboxDirectory(ctx), 'digests')
 }
 
+/** Current drafts are the markdown files directly inside the inbox. */
+function countDrafts(ctx) {
+  const directory = inboxDirectory(ctx)
+  if (!existsSync(directory)) return 0
+  try {
+    return readdirSync(directory, { withFileTypes: true }).filter(
+      entry => entry.isFile() && /\.md$/i.test(entry.name),
+    ).length
+  } catch {
+    return 0
+  }
+}
+
 function workflowRoot(ctx) {
   const fromEnv = process.env.DEFILADE_WORKFLOWS
   if (fromEnv && fromEnv.trim()) return fromEnv.trim()
@@ -3014,10 +3027,54 @@ async function readJsonBody(req) {
   }
 }
 
+let admitScoped = null
+
+function bindAdmitScope(ctx) {
+  admitScoped = null
+  try {
+    ctx.inject(['connection', 'connection.authentication'], scoped => {
+      admitScoped = scoped
+    })
+  } catch (error) {
+    admitScoped = null
+    console.warn('[defilade] connection admission scope unavailable:', error && error.message)
+  }
+}
+
 function rejection(ctx, req) {
   const connection = ctx.get('connection')
-  if (!connection || typeof connection.requestRejection !== 'function') return 403
-  return connection.requestRejection({ headers: req.headers })
+  if (!connection) return 403
+
+  const scoped =
+    admitScoped && typeof admitScoped.get === 'function' ? admitScoped.get('connection') : undefined
+  const admitTarget = scoped && typeof scoped.admit === 'function' ? scoped : connection
+
+  if (typeof admitTarget.admit === 'function') {
+    try {
+      const admission = admitTarget.admit({
+        headers: req.headers,
+        method: req.method,
+        url: req.url,
+        socket: req.socket,
+      })
+      if (admission && admission.peer) return null
+      if (admission && typeof admission.rejection === 'number') return admission.rejection
+      return 403
+    } catch (error) {
+      console.warn('[defilade] connection.admit failed:', error && error.message)
+    }
+  }
+
+  if (typeof connection.requestRejection === 'function') {
+    try {
+      return connection.requestRejection({ headers: req.headers }) || null
+    } catch (error) {
+      console.warn('[defilade] connection.requestRejection failed:', error && error.message)
+      return 403
+    }
+  }
+
+  return 403
 }
 
 function requirePost(req, res) {
@@ -3364,7 +3421,7 @@ function createTool(ctx) {
           `- 缺版本行：${view.knowledgeBase.missingVersion.length ? view.knowledgeBase.missingVersion.join('、') : '无'}`,
           `- 已激活会话：${view.sessions.length} 个`,
           `- 工作流槽位：${view.workflows.length ? view.workflows.map(item => `${item.id}${item.ok ? '' : '(格式错误)'}`).join('、') : '空'}`,
-          `- 草稿区：${view.inbox}（${view.digests.length} 份）`,
+          `- 草稿区：${view.inbox}（${countDrafts(ctx)} 份）`,
         ]
         return { ok: true, text: lines.join('\n'), knowledgeBase: directory }
       }
@@ -4129,6 +4186,7 @@ export function apply(ctx) {
   cache = null
   cacheStamp = -1
   currentState()
+  bindAdmitScope(ctx)
   ensureSeedProvisioning(ctx)
 
   ctx.effect(
@@ -4193,4 +4251,14 @@ export function apply(ctx) {
 }
 
 // Exported for the seed/audit verification harness and for reuse by future CLI entry points.
-export { auditKnowledgeBase, bootstrapKnowledgeBase, ensureSeedProvisioning, readSeedManifest, seedLibrary, seedStatus }
+export {
+  auditKnowledgeBase,
+  bindAdmitScope,
+  bootstrapKnowledgeBase,
+  countDrafts,
+  ensureSeedProvisioning,
+  readSeedManifest,
+  rejection,
+  seedLibrary,
+  seedStatus,
+}

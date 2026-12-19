@@ -126,7 +126,7 @@ window.__ModuleLoader__.load({
         slotsFiles: 'files',
         apply: 'Apply',
       },
-      'zh-CN': {
+      zh: {
         title: 'Defilade',
         subtitle: '会话级 Defilade 控制台：只对打开的这个对话生效，开启后 agent 才能读这里的 mod 知识库。',
         knowledgeBase: '知识库',
@@ -243,6 +243,8 @@ window.__ModuleLoader__.load({
         apply: '执行',
       },
     }
+
+    DICTIONARIES['zh-CN'] = DICTIONARIES.zh
 
     const CSS = [
       '.dfl-dock{align-items:center;display:flex;flex-wrap:wrap;gap:10px;padding:2px 4px 6px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}',
@@ -438,9 +440,9 @@ window.__ModuleLoader__.load({
         const t = key => {
           try {
             const value = translate(key)
-            return typeof value === 'string' && value !== key ? value : DICTIONARIES['zh-CN'][key] || key
+            return typeof value === 'string' && value !== key ? value : DICTIONARIES.zh[key] || key
           } catch (error) {
-            return DICTIONARIES['zh-CN'][key] || key
+            return DICTIONARIES.zh[key] || key
           }
         }
 

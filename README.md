@@ -207,7 +207,9 @@ dsh plugin --profile desktop add <本目录>
 | POST | `/defilade/api/workflows/create` | `{id,title,entry}` 新建槽位 |
 | POST | `/defilade/api/workflows/remove` | `{id}` 退役到 `.trash/` |
 
-所有路由先过 `connection.requestRejection()`，未授权直接 403。
+所有路由先过连接鉴权：新版 DSH 使用 `connection.admit()`（在局部注入 `connection` 与 `connection.authentication` 后调用），旧版 DSH 回退到 `connection.requestRejection()`；未授权按 401/403 拒绝。
+
+界面文字在 `client.js` 的 `DICTIONARIES` 中（`en`、`zh`，另保留 `zh-CN` 别名）；`locale/*.json` 只用于插件元数据（标题与描述）。
 
 ## 更新
 
